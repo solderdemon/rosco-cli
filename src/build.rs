@@ -32,10 +32,7 @@ pub fn build(project_root: &Path, config: &Config, clean: bool) -> Result<BuildO
     // The m68k libraries are built once and then reused, so this only costs
     // anything on the first build of a project. A firmware has nothing to
     // link against: it is what the libraries would have been calling.
-    if config.project.board == Board::RoscoM68k
-        && config.project.kind == ProjectKind::Program
-        && !project_root.join(LIBRARY_LINKER_SCRIPT).is_file()
-    {
+    if needs_bundled_m68k_libraries(project_root, config) {
         runner
             .run(
                 Path::new("."),
@@ -65,6 +62,23 @@ pub fn build(project_root: &Path, config: &Config, clean: bool) -> Result<BuildO
         );
     }
     Ok(BuildOutput { artifact })
+}
+
+fn needs_bundled_m68k_libraries(project_root: &Path, config: &Config) -> bool {
+    config.project.board == Board::RoscoM68k
+        && config.project.kind == ProjectKind::Program
+        && !uses_external_m68k_libraries(config)
+        && !project_root.join(LIBRARY_LINKER_SCRIPT).is_file()
+}
+
+fn uses_external_m68k_libraries(config: &Config) -> bool {
+    // An explicit empty value overrides the host environment and makes the
+    // template Makefile fall back to its bundled libraries.
+    if let Some(directory) = config.build.environment.get("ROSCO_M68K_DIR") {
+        return !directory.is_empty();
+    }
+    config.build.toolchain == Toolchain::Host
+        && std::env::var_os("ROSCO_M68K_DIR").is_some_and(|directory| !directory.is_empty())
 }
 
 fn build_directory_name(config: &Config, project_root: &Path) -> Result<String> {
@@ -385,6 +399,31 @@ mod tests {
             docker_volume_source(Path::new(r"C:\Users\savcu\hello")),
             r"C:\Users\savcu\hello"
         );
+    }
+
+    #[test]
+    fn bundled_m68k_libraries_are_installed_only_when_needed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.build.toolchain = Toolchain::Docker;
+        assert!(needs_bundled_m68k_libraries(dir.path(), &config));
+
+        config
+            .build
+            .environment
+            .insert("ROSCO_M68K_DIR".into(), "../rosco_m68k".into());
+        assert!(!needs_bundled_m68k_libraries(dir.path(), &config));
+
+        config
+            .build
+            .environment
+            .insert("ROSCO_M68K_DIR".into(), String::new());
+        assert!(needs_bundled_m68k_libraries(dir.path(), &config));
+
+        let linker_script = dir.path().join(LIBRARY_LINKER_SCRIPT);
+        std::fs::create_dir_all(linker_script.parent().unwrap()).unwrap();
+        std::fs::write(linker_script, "").unwrap();
+        assert!(!needs_bundled_m68k_libraries(dir.path(), &config));
     }
 
     #[test]
