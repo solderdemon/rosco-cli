@@ -15,7 +15,7 @@ pub struct PortSummary {
 
 pub fn list_ports() -> Result<Vec<PortSummary>> {
     let ports = serialport::available_ports().context("could not enumerate serial ports")?;
-    Ok(ports
+    let ports = ports
         .into_iter()
         .map(|port| {
             let (kind, is_usb) = match port.port_type {
@@ -38,7 +38,26 @@ pub fn list_ports() -> Result<Vec<PortSummary>> {
                 is_usb,
             }
         })
-        .collect())
+        .collect();
+    #[cfg(target_os = "macos")]
+    let ports = prefer_macos_callout_ports(ports);
+    Ok(ports)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn prefer_macos_callout_ports(mut ports: Vec<PortSummary>) -> Vec<PortSummary> {
+    // macOS can expose a callout and a dial-in path for the same serial port.
+    let callout_names: std::collections::HashSet<_> = ports
+        .iter()
+        .filter_map(|port| port.name.strip_prefix("/dev/cu."))
+        .map(str::to_owned)
+        .collect();
+    ports.retain(|port| {
+        port.name
+            .strip_prefix("/dev/tty.")
+            .is_none_or(|name| !callout_names.contains(name))
+    });
+    ports
 }
 
 pub fn open(name: &str, baud: u32, timeout: Duration) -> Result<Box<dyn SerialPort>> {
@@ -382,6 +401,35 @@ fn raw_newlines(output: &[u8], last_was_cr: &mut bool) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_port_listing_prefers_callout_and_keeps_distinct_ports() {
+        let ports = [
+            "/dev/tty.wchusbserial130",
+            "/dev/cu.wchusbserial130",
+            "/dev/cu.wchusbserial131",
+            "/dev/tty.wchusbserial131",
+            "/dev/tty.wchusbserial132",
+        ]
+        .into_iter()
+        .map(|name| PortSummary {
+            name: name.into(),
+            kind: "USB 1a86:5523".into(),
+            is_usb: true,
+        })
+        .collect();
+
+        let ports = prefer_macos_callout_ports(ports);
+        let names: Vec<_> = ports.iter().map(|port| port.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "/dev/cu.wchusbserial130",
+                "/dev/cu.wchusbserial131",
+                "/dev/tty.wchusbserial132",
+            ]
+        );
+    }
 
     #[test]
     fn ctrl_c_is_passed_to_the_machine() {
