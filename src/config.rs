@@ -34,6 +34,8 @@ pub struct ProjectConfig {
     /// Spelled `type` in the settings file, which is a keyword here.
     #[serde(rename = "type")]
     pub kind: ProjectKind,
+    /// Which C library an m68k program is linked against.
+    pub libc: Libc,
     /// Path relative to the project root. When omitted, software.mk's
     /// `<directory-name>.bin` convention is used.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -61,6 +63,29 @@ impl fmt::Display for ProjectKind {
         f.write_str(match self {
             Self::Program => "program",
             Self::Firmware => "firmware",
+        })
+    }
+}
+
+/// Which C library an m68k program is linked against.
+///
+/// `bundled` is the small set of rosco libraries a project carries in `libs/`
+/// and builds for itself. `newlib` is the complete C library that comes with
+/// the toolchain, so there is nothing to carry and nothing to build first; a
+/// program linked against it is larger.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum Libc {
+    #[default]
+    Bundled,
+    Newlib,
+}
+
+impl fmt::Display for Libc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Bundled => "bundled",
+            Self::Newlib => "newlib",
         })
     }
 }

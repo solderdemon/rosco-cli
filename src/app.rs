@@ -11,7 +11,7 @@ use crate::cli::{
     Cli, EmulatorArgs, InitArgs, ProjectLanguage, RoscoCommand, SerialArgs, ToolchainArgs,
     WatchArgs,
 };
-use crate::config::{self, Board, Config, ProjectKind, Target, Toolchain, resolve_from};
+use crate::config::{self, Board, Config, Libc, ProjectKind, Target, Toolchain, resolve_from};
 use crate::emulator::{self, EmulatorOptions, Firmware};
 use crate::ihex::{self, HexOptions};
 use crate::init::{self, EmulatorSetup, ProjectPlan};
@@ -307,6 +307,7 @@ fn init(args: InitArgs, parent: &Path) -> Result<()> {
     let mut language = args.language.or(language_first);
     let mut board = args.board;
     let mut kind = args.kind;
+    let mut libc = args.libc;
     let mut toolchain = requested_toolchain(&args.toolchain);
     let mut target = args.target;
     let mut emulator = requested_emulator(&args);
@@ -336,6 +337,15 @@ fn init(args: InitArgs, parent: &Path) -> Result<()> {
             board = board.or(Some(previous.board));
             kind = kind.or(Some(previous.kind));
             language = language.or(Some(previous.language));
+            // Only carried over to a project it still means something for,
+            // since a flag may have changed the board since.
+            if init::offers_libc(
+                board.unwrap_or_default(),
+                kind.unwrap_or_default(),
+                language.unwrap_or(ProjectLanguage::C),
+            ) {
+                libc = libc.or(Some(previous.libc));
+            }
             toolchain = toolchain.or(Some(previous.toolchain));
             target = target.or(Some(previous.target));
             emulator = emulator.or_else(|| Some(previous.emulator()));
@@ -358,6 +368,13 @@ fn init(args: InitArgs, parent: &Path) -> Result<()> {
             if language.is_none() && !firmware {
                 let start = starting_at(LANGUAGES, last.map(|last| last.language));
                 language = Some(LANGUAGES[prompt::select("Language", LANGUAGE_CHOICES, start)?]);
+            }
+            if libc.is_none()
+                && let (Some(board), Some(kind), Some(language)) = (board, kind, language)
+                && init::offers_libc(board, kind, language)
+            {
+                let start = starting_at(LIBCS, last.map(|last| last.libc));
+                libc = Some(LIBCS[prompt::select("C library", LIBC_CHOICES, start)?]);
             }
             if toolchain.is_none() {
                 let start = starting_at(TOOLCHAINS, last.map(|last| last.toolchain));
@@ -383,15 +400,22 @@ fn init(args: InitArgs, parent: &Path) -> Result<()> {
         ),
     };
     let kind = kind.unwrap_or_default();
+    let board = board.unwrap_or_default();
+    // A firmware project has no choice about its language or its target: it
+    // is assembly, and only the emulator here can run it.
+    let language = match kind {
+        ProjectKind::Firmware => ProjectLanguage::Asm,
+        ProjectKind::Program => language.unwrap_or(ProjectLanguage::C),
+    };
+    let libc = libc.unwrap_or_default();
+    if libc == Libc::Newlib && !init::offers_libc(board, kind, language) {
+        bail!("newlib is for C programs on the rosco_m68k; leave out --libc newlib");
+    }
     let plan = ProjectPlan {
-        board: board.unwrap_or_default(),
+        board,
         kind,
-        // A firmware project has no choice about either of these: it is
-        // assembly, and only the emulator here can run it.
-        language: match kind {
-            ProjectKind::Firmware => ProjectLanguage::Asm,
-            ProjectKind::Program => language.unwrap_or(ProjectLanguage::C),
-        },
+        language,
+        libc,
         toolchain: toolchain.unwrap_or_default(),
         target: match kind {
             ProjectKind::Firmware => Target::Emulator,
@@ -488,6 +512,18 @@ const LANGUAGE_CHOICES: &[Choice] = &[
     Choice {
         label: "Assembly",
         detail: "the machine and nothing between you and it",
+    },
+];
+
+const LIBCS: &[Libc] = &[Libc::Bundled, Libc::Newlib];
+const LIBC_CHOICES: &[Choice] = &[
+    Choice {
+        label: "Bundled",
+        detail: "the small rosco libraries, copied into libs/",
+    },
+    Choice {
+        label: "Newlib",
+        detail: "the complete C library; larger programs",
     },
 ];
 
@@ -1047,6 +1083,7 @@ mod tests {
             board: None,
             kind: None,
             language: None,
+            libc: None,
             target: None,
             emulator_docker: false,
             emulator_path: None,

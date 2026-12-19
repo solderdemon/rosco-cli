@@ -7,10 +7,13 @@ use include_dir::{Dir, DirEntry, include_dir};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::ProjectLanguage;
-use crate::config::{self, Board, CONFIG_FILE, EmulatorSource, ProjectKind, Target, Toolchain};
+use crate::config::{
+    self, Board, CONFIG_FILE, EmulatorSource, Libc, ProjectKind, Target, Toolchain,
+};
 
 static M68K_COMMON: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/templates/rosco_m68k/common");
 static M68K_C: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/templates/rosco_m68k/c");
+static M68K_NEWLIB: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/templates/rosco_m68k/newlib");
 static M68K_ASM: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/templates/rosco_m68k/asm");
 static MOS6502_COMMON: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/templates/rosco_6502/common");
 static MOS6502_C: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/templates/rosco_6502/c");
@@ -25,6 +28,7 @@ pub struct ProjectPlan {
     pub board: Board,
     pub kind: ProjectKind,
     pub language: ProjectLanguage,
+    pub libc: Libc,
     pub toolchain: Toolchain,
     pub target: Target,
     pub emulator: EmulatorSetup,
@@ -66,11 +70,17 @@ impl ProjectPlan {
             self.board,
             self.kind,
             self.language,
+            self.libc,
             self.toolchain,
             self.target,
             &self.emulator,
         )
     }
+}
+
+/// Whether there is a C library to choose: only an m68k C program has two.
+pub fn offers_libc(board: Board, kind: ProjectKind, language: ProjectLanguage) -> bool {
+    board == Board::RoscoM68k && kind == ProjectKind::Program && language == ProjectLanguage::C
 }
 
 /// A firmware project leaves out what it never got to choose: it is assembly,
@@ -79,12 +89,19 @@ fn describe(
     board: Board,
     kind: ProjectKind,
     language: ProjectLanguage,
+    libc: Libc,
     toolchain: Toolchain,
     target: Target,
     emulator: &EmulatorSetup,
 ) -> String {
     let what = match kind {
-        ProjectKind::Program => format!("{board}/{}, {target}", language.label()),
+        ProjectKind::Program => {
+            let libc = match libc {
+                Libc::Bundled => "",
+                Libc::Newlib => "+newlib",
+            };
+            format!("{board}/{}{libc}, {target}", language.label())
+        }
         ProjectKind::Firmware => format!("{board} firmware"),
     };
     format!("{what}, {toolchain} build, {}", emulator.summary())
@@ -114,12 +131,18 @@ fn templates(plan: &ProjectPlan) -> Vec<&'static Dir<'static>> {
     match (plan.kind, plan.board) {
         (ProjectKind::Firmware, Board::RoscoM68k) => vec![&M68K_FIRMWARE],
         (ProjectKind::Firmware, Board::Rosco6502) => vec![&MOS6502_FIRMWARE],
-        (ProjectKind::Program, board) => program_templates(board, plan.language),
+        (ProjectKind::Program, board) => program_templates(board, plan.language, plan.libc),
     }
 }
 
-fn program_templates(board: Board, language: ProjectLanguage) -> Vec<&'static Dir<'static>> {
+fn program_templates(
+    board: Board,
+    language: ProjectLanguage,
+    libc: Libc,
+) -> Vec<&'static Dir<'static>> {
     match (board, language) {
+        // The toolchain brings the libraries, so nothing shared is copied.
+        (Board::RoscoM68k, ProjectLanguage::C) if libc == Libc::Newlib => vec![&M68K_NEWLIB],
         (Board::RoscoM68k, ProjectLanguage::C) => vec![&M68K_COMMON, &M68K_C],
         (Board::RoscoM68k, ProjectLanguage::Asm) => vec![&M68K_COMMON, &M68K_ASM],
         (Board::Rosco6502, ProjectLanguage::C) => vec![&MOS6502_COMMON, &MOS6502_C],
@@ -139,10 +162,11 @@ const EXAMPLE_SOURCES: &[&str] = &["kmain.c", "kmain.asm", "main.c", "main.s"];
 pub fn add_missing_support(
     board: Board,
     language: ProjectLanguage,
+    libc: Libc,
     destination: &Path,
 ) -> Result<Vec<String>> {
     let mut added = Vec::new();
-    for template in program_templates(board, language) {
+    for template in program_templates(board, language, libc) {
         for entry in template.entries() {
             if EXAMPLE_SOURCES.contains(&entry.path().to_string_lossy().as_ref()) {
                 continue;
@@ -201,6 +225,15 @@ fn project_settings(plan: &ProjectPlan) -> String {
              # to load, so it is a ROM image and only the emulator can run it.\n\
              type = \"{}\"\n",
             plan.kind
+        );
+    }
+
+    if plan.libc != Libc::default() {
+        let _ = write!(
+            settings,
+            "# The complete C library from the toolchain, rather than one in libs/.\n\
+             libc = \"{}\"\n",
+            plan.libc
         );
     }
 
@@ -264,6 +297,9 @@ pub struct Remembered {
     #[serde(default, rename = "type")]
     pub kind: ProjectKind,
     pub language: ProjectLanguage,
+    /// Absent from files written before there was a choice.
+    #[serde(default)]
+    pub libc: Libc,
     pub toolchain: Toolchain,
     pub target: Target,
     emulator: EmulatorChoice,
@@ -305,6 +341,7 @@ impl Remembered {
             board: plan.board,
             kind: plan.kind,
             language: plan.language,
+            libc: plan.libc,
             toolchain: plan.toolchain,
             target: plan.target,
             emulator,
@@ -328,6 +365,7 @@ impl Remembered {
             self.board,
             self.kind,
             self.language,
+            self.libc,
             self.toolchain,
             self.target,
             &self.emulator(),
@@ -400,6 +438,7 @@ mod tests {
             board,
             kind: ProjectKind::Program,
             language,
+            libc: Libc::Bundled,
             toolchain: Toolchain::Docker,
             target: Target::Hardware,
             emulator: EmulatorSetup::EachRun,
@@ -421,6 +460,26 @@ mod tests {
         assert!(project.join("libs/Makefile").is_file());
         assert!(project.join("kmain.c").is_file());
         assert!(project.join("Makefile").is_file());
+    }
+
+    #[test]
+    fn a_newlib_project_carries_no_libraries_and_says_which_it_uses() {
+        let plan = ProjectPlan {
+            libc: Libc::Newlib,
+            ..plan(Board::RoscoM68k, ProjectLanguage::C)
+        };
+        let parent = create_in(&plan, "hello");
+        let project = parent.path().join("hello");
+
+        assert!(project.join("main.c").is_file());
+        assert!(project.join("Makefile").is_file());
+        assert!(!project.join("libs").exists());
+        assert!(!project.join("software.mk").exists());
+
+        let settings = fs::read_to_string(project.join(CONFIG_FILE)).unwrap();
+        let config: crate::config::Config = toml::from_str(&settings).unwrap();
+        assert_eq!(config.project.libc, Libc::Newlib);
+        assert!(plan.describe().contains("c+newlib"), "{}", plan.describe());
     }
 
     #[test]
@@ -460,7 +519,13 @@ mod tests {
         fs::write(dir.path().join("kmain.c"), "int main(void) { return 0; }").unwrap();
         fs::write(dir.path().join("Makefile"), "# mine").unwrap();
 
-        let added = add_missing_support(Board::RoscoM68k, ProjectLanguage::C, dir.path()).unwrap();
+        let added = add_missing_support(
+            Board::RoscoM68k,
+            ProjectLanguage::C,
+            Libc::Bundled,
+            dir.path(),
+        )
+        .unwrap();
 
         assert!(dir.path().join("libs/Makefile").is_file());
         assert!(dir.path().join("software.mk").is_file());
@@ -481,7 +546,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("game.c"), "int main(void) { return 0; }").unwrap();
 
-        add_missing_support(Board::Rosco6502, ProjectLanguage::C, dir.path()).unwrap();
+        add_missing_support(
+            Board::Rosco6502,
+            ProjectLanguage::C,
+            Libc::Bundled,
+            dir.path(),
+        )
+        .unwrap();
 
         assert!(dir.path().join("Makefile").is_file());
         assert!(dir.path().join("console.s").is_file());

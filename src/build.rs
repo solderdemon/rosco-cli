@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, bail};
 
 use crate::cli::ProjectLanguage;
-use crate::config::{Board, Config, ProjectKind, Toolchain};
+use crate::config::{Board, Config, Libc, ProjectKind, Toolchain};
 use crate::{init, toolchain};
 
 const LIBRARY_LINKER_SCRIPT: &str = "libs/build/lib/ld/serial/hugerom_rosco_m68k_program.ld";
@@ -69,6 +69,7 @@ pub fn build(project_root: &Path, config: &Config, clean: bool) -> Result<BuildO
 fn needs_bundled_m68k_libraries(project_root: &Path, config: &Config) -> bool {
     config.project.board == Board::RoscoM68k
         && config.project.kind == ProjectKind::Program
+        && config.project.libc == Libc::Bundled
         && !uses_external_m68k_libraries(config)
         && !project_root.join(LIBRARY_LINKER_SCRIPT).is_file()
 }
@@ -104,6 +105,7 @@ fn add_missing_support(project_root: &Path, config: &Config) -> Result<()> {
         .iter()
         .any(|name| project_root.join(name).is_file());
     let needs_libraries = board == Board::RoscoM68k
+        && config.project.libc == Libc::Bundled
         && !uses_external_m68k_libraries(config)
         && !project_root.join("libs/Makefile").is_file();
     if has_makefile && !needs_libraries {
@@ -117,7 +119,7 @@ fn add_missing_support(project_root: &Path, config: &Config) -> Result<()> {
             project_root.display()
         )
     })?;
-    let added = init::add_missing_support(board, language, project_root)?;
+    let added = init::add_missing_support(board, language, config.project.libc, project_root)?;
     if !added.is_empty() {
         eprintln!(
             "Added what the {board} {} template builds with: {}",
@@ -485,6 +487,20 @@ mod tests {
             std::fs::read_to_string(dir.path().join("kmain.c")).unwrap(),
             "void kmain(void) {}"
         );
+    }
+
+    #[test]
+    fn a_newlib_project_is_never_given_the_bundled_libraries() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("main.c"), "int main(void) {}").unwrap();
+        let mut config = Config::default();
+        config.project.libc = Libc::Newlib;
+
+        add_missing_support(dir.path(), &config).unwrap();
+
+        assert!(dir.path().join("Makefile").is_file());
+        assert!(!dir.path().join("libs").exists());
+        assert!(!needs_bundled_m68k_libraries(dir.path(), &config));
     }
 
     #[test]

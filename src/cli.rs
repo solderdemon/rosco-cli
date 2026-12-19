@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
-use crate::config::{Board, ProjectKind, Target};
+use crate::config::{Board, Libc, ProjectKind, Target};
 
 /// Build, upload, and monitor programs for rosco_m68k and rosco_6502.
 #[derive(Debug, Parser)]
@@ -53,6 +53,11 @@ pub struct InitArgs {
     /// Project language.
     #[arg(short = 'l', long)]
     pub language: Option<ProjectLanguage>,
+
+    /// C library for a rosco_m68k C program: the small bundled one, or the
+    /// complete newlib from the toolchain.
+    #[arg(long, value_name = "LIBC")]
+    pub libc: Option<Libc>,
 
     /// What the project builds: a program for the firmware to load, or the
     /// firmware the machine starts in.
@@ -472,6 +477,15 @@ mod tests {
             panic!("expected init command");
         };
         assert_eq!(args.emulator_path, Some(PathBuf::from("/opt/rosco/rosco")));
+    }
+
+    #[test]
+    fn init_can_be_asked_for_newlib() {
+        let cli = Cli::try_parse_from(["rosco", "init", "hello", "--libc", "newlib"]).unwrap();
+        let RoscoCommand::Init(args) = cli.command else {
+            panic!("expected init command");
+        };
+        assert_eq!(args.libc, Some(Libc::Newlib));
     }
 
     #[test]

@@ -127,6 +127,25 @@ For rosco_m68k, the first build also builds the bundled libraries; later builds
 reuse `libs/build`. For rosco_6502, the project is a Makefile, two sources and
 the linker configuration, and there is nothing to build first.
 
+### Newlib
+
+A rosco_m68k C program links against the small libraries in `libs/` unless it
+asks for [newlib](https://sourceware.org/newlib/), the complete C library that
+comes with the toolchain:
+
+```sh
+rosco init hello --libc newlib
+```
+
+That project is a `main.c`, a Makefile and `rosco.toml`; there is no `libs/` to
+build first. It has the whole of `stdio.h`, `stdlib.h` and `math.h`, starts at
+`main()` rather than `kmain()`, and goes back to the firmware when `main()`
+returns. The cost is size: a one-line program is tens of kilobytes, so it takes
+longer to send over the UART.
+
+C++ sources compile too, but the toolchain has no C++ standard library: write
+`#include <stdio.h>` rather than `<cstdio>`, and bring your own `new`.
+
 ## Programs and firmware
 
 Almost every project is a **program**: the firmware on the board brings the
@@ -331,6 +350,7 @@ rosco config edit             # open it in $EDITOR
 | Setting | Meaning |
 | --- | --- |
 | `project.board` | `rosco_m68k` or `rosco_6502` |
+| `project.libc` | `bundled`, or `newlib` for the C library in the m68k toolchain |
 | `project.type` | `program`, or `firmware` for the ROM the machine starts in |
 | `project.artifact` | Binary the build produces, when it is not `<directory>.bin` |
 | `build.toolchain` | `docker` or `host` |

@@ -24,6 +24,11 @@
 # and only the emulator can run it from here.
 # type = "firmware"
 
+# The C library a rosco_m68k program is linked against: "bundled" is the small
+# set of libraries in libs/, "newlib" the complete one from the toolchain. The
+# two want different Makefiles, so `rosco init --libc newlib` is how to start.
+# libc = "bundled"
+
 # software.mk normally produces <directory-name>.bin, and the 6502 templates
 # follow the same convention; a firmware project produces <directory-name>.rom.
 # Set this when your Makefile uses a different output path.
