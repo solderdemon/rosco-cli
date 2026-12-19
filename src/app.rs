@@ -725,6 +725,13 @@ fn upload(port: &mut dyn SerialPort, file: &Path, config: &Config) -> Result<()>
                 max_retries: config.upload.max_retries,
                 packet_timeout: Duration::from_millis(config.upload.packet_timeout_ms),
             };
+            // Until the firmware answers, nothing else is printed, and half a
+            // minute of silence reads as a hang rather than a wait.
+            let patience = options.packet_timeout * options.max_retries.max(1);
+            eprint!(
+                "Waiting for the board to accept it (up to {} s)...",
+                patience.as_secs()
+            );
             crate::kermit::send_file(port, file, &cancel, options, |progress| {
                 show_progress(
                     &progress.name,
@@ -732,6 +739,19 @@ fn upload(port: &mut dyn SerialPort, file: &Path, config: &Config) -> Result<()>
                     progress.total,
                     &mut last_percent,
                 );
+            })
+            .map_err(|error| {
+                eprintln!();
+                if last_percent.is_none() {
+                    anyhow::anyhow!(
+                        "{error:#}\n  The board did not answer at {} baud. Press reset, wait \
+                         for the firmware's banner, then upload again; if `rosco monitor` \
+                         shows no banner either, serial.baud does not match the firmware.",
+                        port.baud_rate().unwrap_or_default()
+                    )
+                } else {
+                    error
+                }
             })?
         }
         Board::Rosco6502 => {
