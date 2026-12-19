@@ -4,8 +4,9 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
+use crate::cli::ProjectLanguage;
 use crate::config::{Board, Config, ProjectKind, Toolchain};
-use crate::toolchain;
+use crate::{init, toolchain};
 
 const LIBRARY_LINKER_SCRIPT: &str = "libs/build/lib/ld/serial/hugerom_rosco_m68k_program.ld";
 
@@ -22,6 +23,7 @@ pub struct BuildOutput {
 
 pub fn build(project_root: &Path, config: &Config, clean: bool) -> Result<BuildOutput> {
     let runner = Runner::prepare(project_root, config)?;
+    add_missing_support(project_root, config)?;
 
     if clean {
         runner
@@ -79,6 +81,74 @@ fn uses_external_m68k_libraries(config: &Config) -> bool {
     }
     config.build.toolchain == Toolchain::Host
         && std::env::var_os("ROSCO_M68K_DIR").is_some_and(|directory| !directory.is_empty())
+}
+
+const MAKEFILES: &[&str] = &["GNUmakefile", "makefile", "Makefile"];
+
+/// A directory holding nothing but a `kmain.c` is a program waiting for its
+/// Makefile and libraries, not a broken project. Those come from the same
+/// templates `rosco init` uses, and anything already there is left alone.
+///
+/// A project that builds some other way, somewhere else, or against
+/// libraries of its own is not second-guessed.
+fn add_missing_support(project_root: &Path, config: &Config) -> Result<()> {
+    if config.project.kind != ProjectKind::Program
+        || config.build.program != "make"
+        || config.build_directory(project_root) != project_root
+    {
+        return Ok(());
+    }
+
+    let board = config.project.board;
+    let has_makefile = MAKEFILES
+        .iter()
+        .any(|name| project_root.join(name).is_file());
+    let needs_libraries = board == Board::RoscoM68k
+        && !uses_external_m68k_libraries(config)
+        && !project_root.join("libs/Makefile").is_file();
+    if has_makefile && !needs_libraries {
+        return Ok(());
+    }
+
+    let language = source_language(project_root, board)?.with_context(|| {
+        format!(
+            "{} has no Makefile and no C or assembly sources to build.\n  \
+             Start a project with `rosco init`, or add a source file here.",
+            project_root.display()
+        )
+    })?;
+    let added = init::add_missing_support(board, language, project_root)?;
+    if !added.is_empty() {
+        eprintln!(
+            "Added what the {board} {} template builds with: {}",
+            language.label(),
+            added.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// Which template the sources in a directory belong to: C wins, because a C
+/// program may well carry assembly beside it.
+fn source_language(directory: &Path, board: Board) -> Result<Option<ProjectLanguage>> {
+    let assembly: &[&str] = match board {
+        Board::RoscoM68k => &["asm", "S", "s"],
+        Board::Rosco6502 => &["s", "asm"],
+    };
+    let mut language = None;
+    let entries = std::fs::read_dir(directory)
+        .with_context(|| format!("could not read {}", directory.display()))?;
+    for entry in entries {
+        let path = entry?.path();
+        match path.extension().and_then(|extension| extension.to_str()) {
+            Some("c" | "cpp") => return Ok(Some(ProjectLanguage::C)),
+            Some(extension) if assembly.contains(&extension) => {
+                language = Some(ProjectLanguage::Asm)
+            }
+            _ => {}
+        }
+    }
+    Ok(language)
 }
 
 fn build_directory_name(config: &Config, project_root: &Path) -> Result<String> {
@@ -399,6 +469,50 @@ mod tests {
             docker_volume_source(Path::new(r"C:\Users\savcu\hello")),
             r"C:\Users\savcu\hello"
         );
+    }
+
+    #[test]
+    fn a_lone_kmain_is_given_its_makefile_and_libraries() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("kmain.c"), "void kmain(void) {}").unwrap();
+
+        add_missing_support(dir.path(), &Config::default()).unwrap();
+
+        assert!(dir.path().join("Makefile").is_file());
+        assert!(dir.path().join("software.mk").is_file());
+        assert!(dir.path().join("libs/Makefile").is_file());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("kmain.c")).unwrap(),
+            "void kmain(void) {}"
+        );
+    }
+
+    #[test]
+    fn libraries_kept_elsewhere_are_not_copied_in() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("kmain.c"), "").unwrap();
+        std::fs::write(dir.path().join("Makefile"), "").unwrap();
+        let mut config = Config::default();
+        config
+            .build
+            .environment
+            .insert("ROSCO_M68K_DIR".into(), "../rosco_m68k".into());
+
+        add_missing_support(dir.path(), &config).unwrap();
+
+        assert!(!dir.path().join("libs").exists());
+    }
+
+    #[test]
+    fn an_empty_directory_is_told_how_to_start() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let error = add_missing_support(dir.path(), &Config::default())
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("rosco init"), "{error}");
+        assert!(!dir.path().join("libs").exists());
     }
 
     #[test]

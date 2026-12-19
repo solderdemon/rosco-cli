@@ -111,20 +111,73 @@ pub fn create(plan: &ProjectPlan, destination: &Path) -> Result<()> {
 /// to link against and no linker configuration that puts it in RAM, so it
 /// gets a directory of its own rather than the shared one plus a language.
 fn templates(plan: &ProjectPlan) -> Vec<&'static Dir<'static>> {
-    match (plan.kind, plan.board, plan.language) {
-        (ProjectKind::Firmware, Board::RoscoM68k, _) => vec![&M68K_FIRMWARE],
-        (ProjectKind::Firmware, Board::Rosco6502, _) => vec![&MOS6502_FIRMWARE],
-        (ProjectKind::Program, Board::RoscoM68k, ProjectLanguage::C) => {
-            vec![&M68K_COMMON, &M68K_C]
+    match (plan.kind, plan.board) {
+        (ProjectKind::Firmware, Board::RoscoM68k) => vec![&M68K_FIRMWARE],
+        (ProjectKind::Firmware, Board::Rosco6502) => vec![&MOS6502_FIRMWARE],
+        (ProjectKind::Program, board) => program_templates(board, plan.language),
+    }
+}
+
+fn program_templates(board: Board, language: ProjectLanguage) -> Vec<&'static Dir<'static>> {
+    match (board, language) {
+        (Board::RoscoM68k, ProjectLanguage::C) => vec![&M68K_COMMON, &M68K_C],
+        (Board::RoscoM68k, ProjectLanguage::Asm) => vec![&M68K_COMMON, &M68K_ASM],
+        (Board::Rosco6502, ProjectLanguage::C) => vec![&MOS6502_COMMON, &MOS6502_C],
+        (Board::Rosco6502, ProjectLanguage::Asm) => vec![&MOS6502_COMMON, &MOS6502_ASM],
+    }
+}
+
+/// The example program each template starts with. A directory that already
+/// has sources of its own is not given a second `main` to trip over.
+const EXAMPLE_SOURCES: &[&str] = &["kmain.c", "kmain.asm", "main.c", "main.s"];
+
+/// Everything a program project needs beside its own sources - the Makefile,
+/// the libraries, the linker configuration - written into a directory that
+/// has the sources and not the rest. Nothing already there is replaced.
+///
+/// Returns the top-level entries that were added, for the build to say so.
+pub fn add_missing_support(
+    board: Board,
+    language: ProjectLanguage,
+    destination: &Path,
+) -> Result<Vec<String>> {
+    let mut added = Vec::new();
+    for template in program_templates(board, language) {
+        for entry in template.entries() {
+            if EXAMPLE_SOURCES.contains(&entry.path().to_string_lossy().as_ref()) {
+                continue;
+            }
+            if copy_missing(entry, destination)? {
+                let mut name = entry.path().display().to_string();
+                if matches!(entry, DirEntry::Dir(_)) {
+                    name.push('/');
+                }
+                if !added.contains(&name) {
+                    added.push(name);
+                }
+            }
         }
-        (ProjectKind::Program, Board::RoscoM68k, ProjectLanguage::Asm) => {
-            vec![&M68K_COMMON, &M68K_ASM]
+    }
+    Ok(added)
+}
+
+/// Copies whatever part of `entry` is not on disk yet, and says whether that
+/// was anything at all.
+fn copy_missing(entry: &DirEntry<'_>, destination: &Path) -> Result<bool> {
+    match entry {
+        DirEntry::Dir(dir) => {
+            let mut wrote = false;
+            for child in dir.entries() {
+                wrote |= copy_missing(child, destination)?;
+            }
+            Ok(wrote)
         }
-        (ProjectKind::Program, Board::Rosco6502, ProjectLanguage::C) => {
-            vec![&MOS6502_COMMON, &MOS6502_C]
-        }
-        (ProjectKind::Program, Board::Rosco6502, ProjectLanguage::Asm) => {
-            vec![&MOS6502_COMMON, &MOS6502_ASM]
+        DirEntry::File(file) => {
+            if fs::symlink_metadata(destination.join(file.path())).is_ok() {
+                return Ok(false);
+            }
+            copy_entry(entry, destination)?;
+            Ok(true)
         }
     }
 }
@@ -399,6 +452,41 @@ mod tests {
         // to link against.
         assert!(!project.join("main.s").exists());
         assert!(!project.join("inc/defines.inc").exists());
+    }
+
+    #[test]
+    fn a_lone_source_file_is_given_everything_else_and_keeps_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("kmain.c"), "int main(void) { return 0; }").unwrap();
+        fs::write(dir.path().join("Makefile"), "# mine").unwrap();
+
+        let added = add_missing_support(Board::RoscoM68k, ProjectLanguage::C, dir.path()).unwrap();
+
+        assert!(dir.path().join("libs/Makefile").is_file());
+        assert!(dir.path().join("software.mk").is_file());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("kmain.c")).unwrap(),
+            "int main(void) { return 0; }"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("Makefile")).unwrap(),
+            "# mine"
+        );
+        assert!(added.contains(&"libs/".to_string()), "{added:?}");
+        assert!(!added.contains(&"Makefile".to_string()), "{added:?}");
+    }
+
+    #[test]
+    fn a_6502_source_file_does_not_get_a_second_main() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("game.c"), "int main(void) { return 0; }").unwrap();
+
+        add_missing_support(Board::Rosco6502, ProjectLanguage::C, dir.path()).unwrap();
+
+        assert!(dir.path().join("Makefile").is_file());
+        assert!(dir.path().join("console.s").is_file());
+        assert!(dir.path().join("inc/defines.inc").is_file());
+        assert!(!dir.path().join("main.c").exists());
     }
 
     #[test]
