@@ -11,5 +11,6 @@ pub mod prompt;
 pub mod serial;
 pub mod settings;
 pub mod toolchain;
+pub mod update;
 
 pub use app::run;

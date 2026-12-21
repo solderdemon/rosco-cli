@@ -34,6 +34,8 @@ pub enum RoscoCommand {
     Config(ConfigArgs),
     /// Check Docker, the toolchain, the emulator, and UART setup.
     Doctor,
+    /// Replace rosco with the latest release.
+    Update,
 }
 
 #[derive(Debug, Args)]

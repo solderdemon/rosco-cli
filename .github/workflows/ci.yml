@@ -41,4 +41,18 @@ jobs:
         run: rustup update stable --no-self-update
       - run: cargo test --locked
       - run: cargo build --release --locked
+      # The installer and the file replacement differ per system, so update a
+      # copy that claims to be old to whatever is released now.
+      - name: Update an old copy to the latest release
+        shell: bash
+        env:
+          XDG_CONFIG_HOME: ${{ runner.temp }}/update/config
+        run: |
+          sed -i.bak 's/^version = ".*"/version = "0.0.1"/' Cargo.toml
+          cargo build --release
+          root="$RUNNER_TEMP/update"
+          mkdir -p "$root/bin"
+          cp target/release/rosco* "$root/bin/"
+          "$root/bin/rosco" update
+          "$root/bin/rosco" --version | grep -v '0\.0\.1'
 

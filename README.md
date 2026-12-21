@@ -31,6 +31,16 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/solderdemon/rosco-
 The installer puts `rosco` in `$HOME/.cargo/bin` (`%USERPROFILE%\.cargo\bin`
 on Windows) and adds that directory to `PATH`. The Linux binaries are statically linked, so they run on any distribution.
 
+### Updating
+
+```sh
+rosco update
+```
+
+It runs the latest release's installer over the copy you are running, and does
+nothing when that copy is already current. Versions before this command existed
+are updated by running the installer above once more.
+
 ### From this checkout
 
 Install a current Rust toolchain, then run:
@@ -428,6 +438,7 @@ To use an image built from your local `rosco_m68k_docker` or
   per-user file.
 - `rosco doctor` — check Docker, the board's toolchain, the emulator, and UART
   discovery.
+- `rosco update` — replace `rosco` with the latest release.
 
 ## Uploading to a board
 

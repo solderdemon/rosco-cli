@@ -21,13 +21,15 @@ use crate::prompt::{self, Choice};
 use crate::serial::{self, ConsoleKind};
 use crate::settings;
 use crate::toolchain;
+use crate::update;
 
 pub fn run(cli: Cli) -> Result<()> {
     let Cli { project, command } = cli;
 
-    // Neither of these needs a project on disk, and `config` has to work
+    // None of these needs a project on disk, and `config` has to work
     // outside one to save a setting for this user.
     let command = match command {
+        RoscoCommand::Update => return update::run(),
         RoscoCommand::Init(args) => return init(args, &project),
         RoscoCommand::Config(args) => {
             let project_root = absolute_project_root(&project).ok();
@@ -46,7 +48,7 @@ pub fn run(cli: Cli) -> Result<()> {
     let mut config = Config::load(&project_root)?;
 
     match command {
-        RoscoCommand::Init(_) | RoscoCommand::Config(_) => {
+        RoscoCommand::Init(_) | RoscoCommand::Config(_) | RoscoCommand::Update => {
             unreachable!("handled before resolving the project")
         }
         RoscoCommand::Build(args) => {
