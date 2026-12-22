@@ -5,9 +5,11 @@
 //! does not have to start a container is worth having. This module knows what
 //! has to be present and, when something is not, what to type to get it.
 
+use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::config::Board;
+use crate::config::{Board, Config, Libc, ProjectKind};
+use crate::init::{self, ProjectPlan};
 
 /// A program the build calls by name.
 #[derive(Clone, Copy, Debug)]
@@ -30,11 +32,14 @@ const M68K_TOOLS: &[Tool] = &[
         command: "m68k-elf-rosco-ld",
         purpose: "linker",
     },
-    Tool {
-        command: "vasmm68k_mot",
-        purpose: "assembler",
-    },
 ];
+
+/// Separate because a newlib project without assembly never calls it, and
+/// the solderdemon_m68k SDK does not bring it.
+const VASM: Tool = Tool {
+    command: "vasmm68k_mot",
+    purpose: "assembler",
+};
 
 const MOS6502_TOOLS: &[Tool] = &[
     Tool {
@@ -55,16 +60,70 @@ const MOS6502_TOOLS: &[Tool] = &[
     },
 ];
 
-pub fn required(board: Board) -> &'static [Tool] {
-    match board {
-        Board::RoscoM68k => M68K_TOOLS,
-        Board::Rosco6502 => MOS6502_TOOLS,
+/// What about a project decides which programs its host build calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Needs {
+    pub board: Board,
+    /// A C program for the rosco_m68k that links the toolchain's own newlib,
+    /// which the solderdemon_m68k SDK can build as well.
+    newlib: bool,
+    /// Whether anything in the build is assembled with vasm: the bundled
+    /// libraries, a firmware, or the project's own sources.
+    vasm: bool,
+}
+
+impl Needs {
+    fn new(board: Board, kind: ProjectKind, libc: Libc, has_asm: bool) -> Self {
+        let m68k = board == Board::RoscoM68k;
+        let newlib = m68k && kind == ProjectKind::Program && libc == Libc::Newlib;
+        Self {
+            board,
+            newlib,
+            vasm: m68k && (!newlib || has_asm),
+        }
+    }
+
+    /// What building the project that is there now takes.
+    pub fn of_project(project_root: &Path, config: &Config) -> Self {
+        Self::new(
+            config.project.board,
+            config.project.kind,
+            config.project.libc,
+            has_asm_sources(&config.build_directory(project_root)),
+        )
+    }
+
+    /// What building a project `init` has just been asked for will take. The
+    /// newlib template has no assembly in it, and `init` offers newlib to C
+    /// programs only.
+    pub fn of_plan(plan: &ProjectPlan) -> Self {
+        let offered = init::offers_libc(plan.board, plan.kind, plan.language);
+        let libc = if offered { plan.libc } else { Libc::Bundled };
+        Self::new(plan.board, plan.kind, libc, false)
     }
 }
 
-pub fn missing(board: Board) -> Vec<&'static Tool> {
-    required(board)
-        .iter()
+/// Whether the newlib Makefile would find something for vasm: it assembles
+/// the `.asm` files directly in the directory it builds in.
+fn has_asm_sources(directory: &Path) -> bool {
+    std::fs::read_dir(directory).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.path().extension().is_some_and(|name| name == "asm"))
+    })
+}
+
+pub fn required(needs: Needs) -> Vec<&'static Tool> {
+    let tools = match needs.board {
+        Board::RoscoM68k => M68K_TOOLS,
+        Board::Rosco6502 => MOS6502_TOOLS,
+    };
+    tools.iter().chain(needs.vasm.then_some(&VASM)).collect()
+}
+
+pub fn missing(needs: Needs) -> Vec<&'static Tool> {
+    required(needs)
+        .into_iter()
         .filter(|tool| !available(tool.command))
         .collect()
 }
@@ -83,18 +142,34 @@ pub fn available(command: &str) -> bool {
         .is_ok()
 }
 
-/// The command that installs a board's toolchain on this system, when there
-/// is one worth recommending.
-pub fn install_hint(board: Board) -> Option<String> {
-    match board {
-        // The rosco_m68k cross-compiler is not in any distribution's archive;
-        // Homebrew's tap is the only supported way to install it.
-        Board::RoscoM68k => (!cfg!(windows)).then(|| {
-            "brew tap rosco-m68k/toolchain && \
-             brew install rosco-m68k-toolchain@13 vasm-all srecord"
-                .to_string()
-        }),
-        Board::Rosco6502 => package_manager().map(|manager| manager.install("cc65")),
+/// Builds and installs the solderdemon_m68k SDK, from beside its checkout.
+/// Installing it already takes the compiler the first step builds, so PATH is
+/// set in between.
+const SDK_INSTALL: &str = "cd solderdemon_m68k-sdk && toolchain/build-toolchain.sh && \
+     export PATH=\"$HOME/opt/solderdemon_m68k/bin:$PATH\" && make install";
+
+const TAP_INSTALL: &str = "brew tap rosco-m68k/toolchain && \
+     brew install rosco-m68k-toolchain@13 vasm-all srecord";
+
+/// The commands that install what a project needs on this system, best first.
+/// Any one of them is enough; there may be none worth recommending.
+pub fn install_hints(needs: Needs) -> Vec<String> {
+    match needs.board {
+        // The rosco_m68k cross-compiler is not in any distribution's archive,
+        // and neither way of installing it is for Windows.
+        Board::RoscoM68k if cfg!(windows) => Vec::new(),
+        Board::RoscoM68k if needs.newlib => {
+            let mut sdk = SDK_INSTALL.to_string();
+            if needs.vasm {
+                sdk.push_str(" && brew tap rosco-m68k/toolchain && brew install vasm-all");
+            }
+            vec![sdk, TAP_INSTALL.to_string()]
+        }
+        Board::RoscoM68k => vec![TAP_INSTALL.to_string()],
+        Board::Rosco6502 => package_manager()
+            .map(|manager| manager.install("cc65"))
+            .into_iter()
+            .collect(),
     }
 }
 
@@ -160,6 +235,33 @@ fn from_os_release(release: &str) -> Option<PackageManager> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::ProjectLanguage;
+    use crate::config::{Target, Toolchain};
+    use crate::init::EmulatorSetup;
+
+    fn calls(needs: Needs, command: &str) -> bool {
+        required(needs).iter().any(|tool| tool.command == command)
+    }
+
+    fn config(kind: ProjectKind, libc: Libc) -> Config {
+        let mut config = Config::default();
+        config.project.board = Board::RoscoM68k;
+        config.project.kind = kind;
+        config.project.libc = libc;
+        config
+    }
+
+    fn plan(kind: ProjectKind, language: ProjectLanguage, libc: Libc) -> ProjectPlan {
+        ProjectPlan {
+            board: Board::RoscoM68k,
+            kind,
+            language,
+            libc,
+            toolchain: Toolchain::Host,
+            target: Target::Emulator,
+            emulator: EmulatorSetup::Docker,
+        }
+    }
 
     #[test]
     fn a_derivative_is_recognised_by_the_family_it_names() {
@@ -187,15 +289,99 @@ mod tests {
 
     #[test]
     fn each_board_names_the_programs_its_build_calls() {
-        assert!(
-            required(Board::Rosco6502)
-                .iter()
-                .any(|tool| tool.command == "ca65")
-        );
-        assert!(
-            required(Board::RoscoM68k)
-                .iter()
-                .any(|tool| tool.command == "m68k-elf-rosco-gcc")
-        );
+        let mos6502 = Needs::new(Board::Rosco6502, ProjectKind::Program, Libc::Bundled, true);
+        assert!(calls(mos6502, "ca65"));
+        assert!(!calls(mos6502, "vasmm68k_mot"));
+
+        let m68k = Needs::new(Board::RoscoM68k, ProjectKind::Program, Libc::Newlib, false);
+        assert!(calls(m68k, "m68k-elf-rosco-gcc"));
+    }
+
+    #[test]
+    fn a_newlib_project_needs_vasm_only_for_assembly_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("main.c"), "").unwrap();
+        let config = config(ProjectKind::Program, Libc::Newlib);
+        assert!(!calls(
+            Needs::of_project(dir.path(), &config),
+            "vasmm68k_mot"
+        ));
+
+        std::fs::write(dir.path().join("fast.asm"), "").unwrap();
+        assert!(calls(
+            Needs::of_project(dir.path(), &config),
+            "vasmm68k_mot"
+        ));
+    }
+
+    #[test]
+    fn assembly_is_looked_for_where_the_build_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("src");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("fast.asm"), "").unwrap();
+        let mut config = config(ProjectKind::Program, Libc::Newlib);
+        assert!(!Needs::of_project(dir.path(), &config).vasm);
+
+        config.build.working_directory = "src".into();
+        assert!(Needs::of_project(dir.path(), &config).vasm);
+    }
+
+    #[test]
+    fn bundled_libraries_and_firmware_always_need_vasm() {
+        let dir = tempfile::tempdir().unwrap();
+        for config in [
+            config(ProjectKind::Program, Libc::Bundled),
+            config(ProjectKind::Firmware, Libc::Bundled),
+            config(ProjectKind::Firmware, Libc::Newlib),
+        ] {
+            assert!(calls(
+                Needs::of_project(dir.path(), &config),
+                "vasmm68k_mot"
+            ));
+        }
+    }
+
+    #[test]
+    fn a_new_project_needs_vasm_unless_it_is_newlib_c() {
+        use ProjectKind::{Firmware, Program};
+        use ProjectLanguage::{Asm, C};
+        for (kind, language, libc, vasm) in [
+            (Program, C, Libc::Newlib, false),
+            (Program, C, Libc::Bundled, true),
+            (Program, Asm, Libc::Bundled, true),
+            (Program, Asm, Libc::Newlib, true),
+            (Firmware, Asm, Libc::Bundled, true),
+        ] {
+            let plan = plan(kind, language, libc);
+            assert_eq!(
+                calls(Needs::of_plan(&plan), "vasmm68k_mot"),
+                vasm,
+                "{plan:?}"
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn only_newlib_projects_are_pointed_at_the_sdk() {
+        let hints = |libc, has_asm| {
+            install_hints(Needs::new(
+                Board::RoscoM68k,
+                ProjectKind::Program,
+                libc,
+                has_asm,
+            ))
+        };
+
+        let newlib = hints(Libc::Newlib, false);
+        assert!(newlib[0].contains("toolchain/build-toolchain.sh"));
+        assert!(newlib[0].contains("opt/solderdemon_m68k/bin"));
+        assert!(!newlib[0].contains("vasm"));
+        assert!(newlib[1].contains("rosco-m68k-toolchain"));
+        // The SDK brings no vasm, so a project that needs it is told.
+        assert!(hints(Libc::Newlib, true)[0].contains("vasm-all"));
+
+        assert_eq!(hints(Libc::Bundled, false), [TAP_INSTALL]);
     }
 }

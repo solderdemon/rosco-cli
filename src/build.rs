@@ -6,7 +6,8 @@ use anyhow::{Context, Result, bail};
 
 use crate::cli::ProjectLanguage;
 use crate::config::{Board, Config, Libc, ProjectKind, Toolchain};
-use crate::{init, toolchain};
+use crate::init;
+use crate::toolchain::{self, Needs};
 
 const LIBRARY_LINKER_SCRIPT: &str = "libs/build/lib/ld/serial/hugerom_rosco_m68k_program.ld";
 
@@ -182,7 +183,7 @@ impl<'a> Runner<'a> {
                 Some(format!("{CONTAINER_WORKSPACE}/{name}"))
             }
             Toolchain::Host => {
-                ensure_host_toolchain(config.project.board)?;
+                ensure_host_toolchain(Needs::of_project(project_root, config))?;
                 None
             }
         };
@@ -280,20 +281,22 @@ pub fn ensure_docker_available() -> Result<()> {
 
 /// The same courtesy for a build that runs here: name everything that is
 /// missing at once, and say what installs it.
-pub fn ensure_host_toolchain(board: Board) -> Result<()> {
-    let missing = toolchain::missing(board);
+pub fn ensure_host_toolchain(needs: Needs) -> Result<()> {
+    let missing = toolchain::missing(needs);
     if missing.is_empty() {
         return Ok(());
     }
 
     let names: Vec<&str> = missing.iter().map(|tool| tool.command).collect();
     let mut message = format!(
-        "the {board} toolchain is not on PATH: {} {} missing.",
+        "the {} toolchain is not on PATH: {} {} missing.",
+        needs.board,
         names.join(", "),
         if names.len() == 1 { "is" } else { "are" }
     );
-    if let Some(hint) = toolchain::install_hint(board) {
-        message.push_str(&format!("\n  Install it with `{hint}`."));
+    for (index, hint) in toolchain::install_hints(needs).iter().enumerate() {
+        let lead = if index == 0 { "Install it" } else { "Or" };
+        message.push_str(&format!("\n  {lead} with `{hint}`."));
     }
     message.push_str(
         "\n  Or build in the toolchain image instead, with `rosco build --docker` or \
@@ -619,7 +622,10 @@ mod tests {
     fn a_missing_6502_toolchain_names_what_to_install() {
         // Nothing is asserted about this machine: the message is built from
         // the tool list, and one of the two paths out of it is always offered.
-        let message = match ensure_host_toolchain(Board::Rosco6502) {
+        let mut config = Config::default();
+        config.project.board = Board::Rosco6502;
+        let needs = Needs::of_project(Path::new("."), &config);
+        let message = match ensure_host_toolchain(needs) {
             Ok(()) => return,
             Err(error) => error.to_string(),
         };

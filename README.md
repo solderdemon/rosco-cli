@@ -153,8 +153,14 @@ build first. It has the whole of `stdio.h`, `stdlib.h` and `math.h`, starts at
 returns. The cost is size: a one-line program is tens of kilobytes, so it takes
 longer to send over the UART.
 
-C++ sources compile too, but the toolchain has no C++ standard library: write
-`#include <stdio.h>` rather than `<cstdio>`, and bring your own `new`.
+C++ sources (`.cpp`) build too. What they can use depends on the toolchain:
+
+- the solderdemon_m68k SDK has the C++ standard library, so `<vector>`,
+  `<string>` and `new` work. The Makefile turns exceptions and RTTI off to save
+  space; drop `-fno-exceptions -fno-rtti` from it to use them. `<iostream>` adds
+  hundreds of kilobytes, so prefer `printf`.
+- the older `rosco-m68k-toolchain` has only the compiler: write
+  `#include <stdio.h>` rather than `<cstdio>`, and bring your own `new`.
 
 ## Programs and firmware
 
@@ -214,7 +220,7 @@ into the board over the UART.
 
 | | rosco_m68k | rosco_6502 |
 | --- | --- | --- |
-| Toolchain | `m68k-elf-rosco-gcc`, vasm | the cc65 tools: `ca65`, `ld65`, `cl65` |
+| Toolchain | `m68k-elf-rosco-gcc`, and vasm except for newlib projects without `.asm` sources | the cc65 tools: `ca65`, `ld65`, `cl65` |
 | Toolchain image | `solderdemon/rosco_m68k:latest` | `solderdemon/rosco_6502:latest` |
 | Installed with | `brew tap rosco-m68k/toolchain` | `apt install cc65`, `brew install cc65` |
 | Upload | Kermit, to the firmware's loader | Intel hex, through the EWozMon monitor |
@@ -282,6 +288,19 @@ The rosco_m68k cross-compiler is not in any distribution's archive, so its
 brew tap rosco-m68k/toolchain
 brew install rosco-m68k-toolchain@13 vasm-all srecord
 ```
+
+[Newlib projects](#newlib) can use the solderdemon_m68k SDK instead: a stock,
+current GCC with newlib and the C++ standard library. In a checkout of it:
+
+```sh
+toolchain/build-toolchain.sh        # once; installs into ~/opt/solderdemon_m68k
+export PATH="$HOME/opt/solderdemon_m68k/bin:$PATH"
+make install
+```
+
+Keep that `PATH` line in your shell's profile. The SDK has no vasm, which a
+newlib project needs only if it has `.asm` sources of its own. The bundled
+libraries, assembly projects and firmware always need it.
 
 For an existing project, use:
 

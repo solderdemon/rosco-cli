@@ -35,8 +35,8 @@ prompt.rs   |          |             |
   project below `/workspace` under its own directory name. The module knows
   which extra steps a board's build takes - the m68k libraries, the basename
   its `software.mk` wants - but not Makefile syntax or compiler details.
-- `toolchain` knows which programs a board's host build calls and what
-  installs them on this system. `build` refuses a host build without them and
+- `toolchain` knows which programs a project's host build calls - vasm, for
+  one, only when something is assembled - and what installs them on this system. `build` refuses a host build without them and
   `doctor` reports on them.
 - `serial` owns host-specific serial discovery/opening behind `serialport`'s
   cross-platform trait. All connections are 8-N-1 with no flow control so

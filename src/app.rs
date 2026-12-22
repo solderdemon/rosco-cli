@@ -20,7 +20,7 @@ use crate::kermit::KermitOptions;
 use crate::prompt::{self, Choice};
 use crate::serial::{self, ConsoleKind};
 use crate::settings;
-use crate::toolchain;
+use crate::toolchain::{self, Needs};
 use crate::update;
 
 pub fn run(cli: Cli) -> Result<()> {
@@ -144,7 +144,7 @@ pub fn run(cli: Cli) -> Result<()> {
             }
         }
         RoscoCommand::Ports(args) => print_ports(args.all)?,
-        RoscoCommand::Doctor => doctor(&config)?,
+        RoscoCommand::Doctor => doctor(&project_root, &config)?,
     }
     Ok(())
 }
@@ -624,15 +624,17 @@ fn split_positionals(positionals: &[String]) -> Result<(Option<String>, Option<P
 
 /// The two or three commands that take the new project somewhere.
 fn report_next_steps(plan: &ProjectPlan, name: &str) {
+    let needs = Needs::of_plan(plan);
     let missing = match plan.toolchain {
-        Toolchain::Host => toolchain::missing(plan.board),
+        Toolchain::Host => toolchain::missing(needs),
         Toolchain::Docker => Vec::new(),
     };
     if !missing.is_empty() {
         let names: Vec<&str> = missing.iter().map(|tool| tool.command).collect();
         eprintln!("\nNot on PATH yet: {}", names.join(", "));
-        if let Some(hint) = toolchain::install_hint(plan.board) {
-            eprintln!("  {hint}");
+        for (index, hint) in toolchain::install_hints(needs).iter().enumerate() {
+            let lead = if index == 0 { "" } else { "or: " };
+            eprintln!("  {lead}{hint}");
         }
     }
 
@@ -869,7 +871,7 @@ fn print_ports(show_all: bool) -> Result<()> {
     Ok(())
 }
 
-fn doctor(config: &Config) -> Result<()> {
+fn doctor(project_root: &Path, config: &Config) -> Result<()> {
     let board = config.project.board;
     println!(
         "[ -- ] project: {board}, built with the {} toolchain",
@@ -889,14 +891,22 @@ fn doctor(config: &Config) -> Result<()> {
         Err(error) => println!("[WARN] Docker: {error:#}"),
     }
 
+    let needs = Needs::of_project(project_root, config);
     let mut absent = false;
-    for tool in toolchain::required(board) {
+    for tool in toolchain::required(needs) {
         let available = toolchain::available(tool.command);
         absent |= !available;
         print_check(tool.purpose, tool.command, available);
     }
-    if absent && let Some(hint) = toolchain::install_hint(board) {
-        println!("[ -- ] a build on this computer needs: {hint}");
+    if absent {
+        for (index, hint) in toolchain::install_hints(needs).iter().enumerate() {
+            let lead = if index == 0 {
+                "a build on this computer needs"
+            } else {
+                "or"
+            };
+            println!("[ -- ] {lead}: {hint}");
+        }
     }
 
     match emulator::resolve_runner(config, None) {
