@@ -181,7 +181,11 @@ pub fn launch(
         if options.cards.is_empty() {
             error
         } else {
-            error.context("expansion cards need rosco-emulator 1.2.0 or newer")
+            error.context(if options.cards.contains(&Card::Ps2) {
+                "the ps2 card needs a rosco-emulator newer than 1.2.0"
+            } else {
+                "expansion cards need rosco-emulator 1.2.0 or newer"
+            })
         }
     })?;
     let stream = session.console()?;

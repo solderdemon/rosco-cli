@@ -574,8 +574,10 @@ A program that uses a card which is not plugged in fails the way it would on a
 real board, usually with a bus error.
 
 Pins are read once per picture, 60 times a second, so a faster signal, such as
-an LED dimmed with PWM, looks like flicker. Cards need rosco-emulator 1.2.0 or
-newer.
+an LED dimmed with PWM, looks like flicker.
+
+Cards need rosco-emulator 1.2.0 or newer. The `ps2` card, and the GPIO tab's port
+directions, LEDs and push buttons, need one newer than 1.2.0.
 
 ### Checking a program from a script or CI
 
