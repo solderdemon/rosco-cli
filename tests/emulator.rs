@@ -96,7 +96,7 @@ fn the_bridge_reports_the_cards_and_takes_pin_commands() {
     };
 
     let mut options = options(program, "rosco_m68k_010");
-    options.cards = vec![Card::Gpio, Card::Video, Card::Ym2149];
+    options.cards = vec![Card::Gpio, Card::Video, Card::Ym2149, Card::Ps2];
     options.bridge = true;
     let mut session = emulator::start(&options).expect("the emulator runs");
     let mut bridge = session.take_bridge().expect("the bridge is connected");
@@ -123,15 +123,19 @@ fn the_bridge_reports_the_cards_and_takes_pin_commands() {
             b'G' => {
                 assert_eq!(length, 36);
                 if !pressed {
-                    assert_eq!(payload[3], b'1', "pins are pulled up");
+                    assert_eq!(payload[19], b'1', "pins are pulled up");
                     pressed = true;
-                    bridge.write_all(b"P3 1\n").unwrap();
+                    // Nothing listens to these, but they must do no harm.
+                    bridge.write_all(b"K28 1\nM5 -5 1\nK28 0\n").unwrap();
+                    bridge.write_all(b"P19 1\n").unwrap();
                 } else if !low {
-                    assert_eq!(&payload[..5], b"11101");
-                    low = true;
-                    bridge.write_all(b"P3 0\n").unwrap();
-                } else {
-                    assert_eq!(&payload[..5], b"11111");
+                    // The keyboard may be seen talking on port B
+                    if payload[19] == b'0' {
+                        assert_eq!(&payload[16..24], b"11101111");
+                        low = true;
+                        bridge.write_all(b"P19 0\n").unwrap();
+                    }
+                } else if payload[19] == b'1' {
                     released = true;
                 }
             }

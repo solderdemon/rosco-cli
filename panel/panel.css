@@ -56,6 +56,12 @@ button:disabled { color: var(--muted); cursor: default; border-color: var(--line
 .screen { flex: 1; min-height: 0; position: relative; display: grid; place-items: center; background: #000; container-type: size; }
 .screen canvas { width: min(100cqw, 100cqh * 4 / 3); aspect-ratio: 4 / 3; image-rendering: pixelated; }
 .screen p, .scope p { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 16px; color: var(--muted); }
+.screen.input { cursor: pointer; }
+.screen.captured { cursor: none; outline: none; }
+.screen:focus-visible { outline-offset: -2px; }
+#capture-hint { margin-left: 12px; }
+#monitor.captured { border-color: var(--accent); }
+.captured #capture-hint { color: var(--accent); }
 
 #gpio { overflow-y: auto; }
 #headers { padding: 4px 14px 14px; display: grid; gap: 18px; margin-block: auto; }

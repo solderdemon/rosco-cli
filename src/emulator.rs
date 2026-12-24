@@ -387,9 +387,15 @@ fn arguments(options: &EmulatorOptions, layout: &Layout) -> Vec<OsString> {
         ]);
     }
     // The host board itself is in the first slot.
-    for (slot, card) in (2..).zip(&options.cards) {
+    let on_the_bus = options.cards.iter().filter(|card| **card != Card::Ps2);
+    for (slot, card) in (2..).zip(on_the_bus) {
         arguments.push(format!("-bus{slot}").into());
         arguments.push(card.to_string().into());
+        if *card == Card::Gpio && options.cards.contains(&Card::Ps2) {
+            // Header J2, where the adapter's own examples expect it.
+            arguments.push(format!("-bus{slot}:gpio:j2").into());
+            arguments.push(Card::Ps2.to_string().into());
+        }
     }
     arguments.extend(options.extra_args.iter().map(OsString::from));
     arguments
@@ -951,7 +957,7 @@ mod tests {
     #[test]
     fn cards_go_into_the_slots_after_the_host_board() {
         let mut options = options("rosco_m68k_010");
-        options.cards = vec![Card::Video, Card::Gpio];
+        options.cards = vec![Card::Ps2, Card::Video, Card::Gpio];
         let arguments = arguments(
             &options,
             &Layout {
@@ -965,6 +971,10 @@ mod tests {
         );
         assert_eq!(value_after(&arguments, "-bus2").as_deref(), Some("video"));
         assert_eq!(value_after(&arguments, "-bus3").as_deref(), Some("gpio"));
+        assert_eq!(
+            value_after(&arguments, "-bus3:gpio:j2").as_deref(),
+            Some("ps2")
+        );
         assert_eq!(value_after(&arguments, "-bus4"), None);
         assert_eq!(
             value_after(&arguments, "-autoboot_script").as_deref(),

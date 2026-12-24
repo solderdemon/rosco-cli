@@ -9,7 +9,11 @@
 --      the sample rate
 --   G  32 pin levels then 4 port directions, as 0 and 1; only on a change
 --   T  emulation speed in percent, once a second
--- From the panel: "P<pin> <0|1>" lines, 1 holding the pin's button to ground
+-- From the panel, one a line:
+--   P<pin> <0|1>          1 holds the pin's button to ground
+--   K<code> <0|1>         a key of the PS/2 keyboard by its scan code in set 2,
+--                         plus 0x100 for those that send 0xE0 first
+--   M<dx> <dy> <buttons>  movement and buttons of the PS/2 mouse
 
 local machine = manager.machine
 
@@ -64,9 +68,49 @@ local function send_pins()
 	end
 end
 
+-- Keyboard and mouse. Inputs are looked at once a frame, so a second change
+-- of the same kind has to wait for the next one or it would be lost.
+
+local ps2_tag = select(2, find("^:bus%d:gpio:j%d:ps2$"))
+local keys, moves = {}, {}
+local mouse_x, mouse_y, mouse_buttons = 0, 0, 0
+
+local function ps2_input(port, mask)
+	for _, field in pairs(machine.ioport.ports[ps2_tag .. ":" .. port].fields) do
+		if field.mask == mask then return field end
+	end
+end
+
+local function press_key()
+	local key = table.remove(keys, 1)
+	if not key then return end
+	local port = (key.code > 0xff and "kbd:EXT" or "kbd:KEY") .. (key.code >> 4 & 15)
+	if machine.ioport.ports[ps2_tag .. ":" .. port] then
+		local field = ps2_input(port, 1 << (key.code & 15))
+		if field then field:set_value(key.down) end
+	end
+end
+
+local function move_mouse()
+	while moves[1] do
+		local move = table.remove(moves, 1)
+		mouse_x = (mouse_x + move.x) & 0xffff
+		mouse_y = (mouse_y + move.y) & 0xffff
+		ps2_input("mouse:X", 0xffff):set_value(mouse_x)
+		ps2_input("mouse:Y", 0xffff):set_value(mouse_y)
+		if move.buttons ~= mouse_buttons then
+			mouse_buttons = move.buttons
+			for bit = 0, 2 do
+				ps2_input("mouse:BUTTONS", 1 << bit):set_value(mouse_buttons >> bit & 1)
+			end
+			return
+		end
+	end
+end
+
 local received = ""
 local function take_commands()
-	local data = link:read(256)
+	local data = link:read(4096)
 	if not data or #data == 0 then return end
 	received = received .. data
 	while true do
@@ -76,6 +120,12 @@ local function take_commands()
 		local pin, state = line:match("^P(%d+) ([01])$")
 		local button = pin and buttons[tonumber(pin)]
 		if button then button:set_value(tonumber(state)) end
+		if ps2_tag then
+			local code, down = line:match("^K(%d+) ([01])$")
+			if code then keys[#keys + 1] = { code = tonumber(code), down = tonumber(down) } end
+			local x, y, held = line:match("^M(-?%d+) (-?%d+) ([0-7])$")
+			if x then moves[#moves + 1] = { x = tonumber(x), y = tonumber(y), buttons = tonumber(held) } end
+		end
 	end
 end
 
@@ -135,6 +185,10 @@ local frames = 0
 rosco_panel_frames = emu.add_machine_frame_notifier(function()
 	if gpio then
 		take_commands()
+		if ps2_tag then
+			press_key()
+			move_mouse()
+		end
 		send_pins()
 	end
 	if screen then send_picture() end

@@ -539,6 +539,20 @@ rosco run --ui
   what is connected for each project.
 - **Console** is the same session as the one in the terminal.
 
+Your own mouse and keyboard can be the ones on the PS/2 adapter that goes on the
+GPIO card. Plug it in with `--card ps2`, click the
+picture, and they belong to the program until you press Esc:
+
+```sh
+cd examples/chess
+rosco run --ui
+```
+
+That [example](examples/chess) is a chessboard for the mouse or the arrow keys.
+The adapter takes header J2, ports A and B, and is emulated down to its clock and
+data lines, so the program needs the same driver as on a board. Esc itself never
+reaches the program.
+
 Leave the page open: the next `rosco run --ui` appears in it. If it is hidden
 behind other windows or tabs and its sound is off, a new page opens in front
 instead, and the old one closes where the browser allows that. `--ui` implies
@@ -547,8 +561,9 @@ page is served on `127.0.0.1` only, on port 6800 or any free one if that is
 taken; `--ui-port` picks another.
 
 The panel plugs in the `gpio`, `video` and `ym2149` cards unless the project says
-what it is for. There is also `ram`, and room for four cards. Cards work without
-the panel too:
+what it is for. There is also `ram`, and room for four cards. `ps2` is not one of
+the four: it sits on the `gpio` card and brings that along. Cards work without the
+panel too:
 
 ```sh
 rosco run --ui --card gpio,video           # for this run

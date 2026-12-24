@@ -243,18 +243,28 @@ const CARD_SLOTS: usize = 4;
 const PANEL_CARDS: &[Card] = &[Card::Gpio, Card::Video, Card::Ym2149];
 
 fn cards(config: &Config, args: &EmulatorArgs) -> Result<Vec<Card>> {
-    let cards = if !args.cards.is_empty() {
-        args.cards.clone()
-    } else if config.emulator.cards.is_empty() && args.ui {
-        PANEL_CARDS.to_vec()
-    } else {
+    let mut cards = if args.cards.is_empty() {
         config.emulator.cards.clone()
+    } else {
+        args.cards.clone()
     };
+    // The PS/2 adapter is not on the bus but on the GPIO card.
+    let ps2 = cards.contains(&Card::Ps2);
+    cards.retain(|card| *card != Card::Ps2);
+    if cards.is_empty() && args.ui {
+        cards = PANEL_CARDS.to_vec();
+    }
+    if ps2 && !cards.contains(&Card::Gpio) {
+        cards.push(Card::Gpio);
+    }
     if cards.len() > CARD_SLOTS {
         bail!(
             "{} expansion cards were asked for, but the busboard has room for {CARD_SLOTS}",
             cards.len()
         );
+    }
+    if ps2 {
+        cards.push(Card::Ps2);
     }
     Ok(cards)
 }
@@ -1135,6 +1145,34 @@ mod tests {
         let firmware = options.firmware.expect("the image runs as the firmware");
         assert_eq!(firmware.image, Path::new("/work/hello/hello.rom"));
         assert_eq!(firmware.rom_file, "rosco_6502.rom");
+    }
+
+    #[test]
+    fn the_ps2_adapter_brings_its_gpio_card_and_takes_no_slot() {
+        let plugged = |ui: bool, wanted: &[Card]| {
+            let args = EmulatorArgs {
+                ui,
+                cards: wanted.to_vec(),
+                ..EmulatorArgs::default()
+            };
+            cards(&Config::default(), &args)
+        };
+
+        assert_eq!(plugged(false, &[]).unwrap(), []);
+        assert_eq!(plugged(true, &[]).unwrap(), PANEL_CARDS);
+        assert_eq!(
+            plugged(false, &[Card::Ps2]).unwrap(),
+            [Card::Gpio, Card::Ps2]
+        );
+        assert_eq!(
+            plugged(true, &[Card::Ps2]).unwrap(),
+            [Card::Gpio, Card::Video, Card::Ym2149, Card::Ps2]
+        );
+        let full = [Card::Ps2, Card::Ram, Card::Gpio, Card::Video, Card::Ym2149];
+        assert_eq!(plugged(false, &full).unwrap().len(), 5);
+        // No slot is left for the GPIO card that the adapter needs
+        let video = [Card::Ps2, Card::Ram, Card::Video, Card::Ym2149, Card::Ram];
+        assert!(plugged(false, &video).is_err());
     }
 
     #[test]

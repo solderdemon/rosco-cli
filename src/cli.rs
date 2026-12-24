@@ -290,7 +290,7 @@ pub struct EmulatorArgs {
     pub sd_card: Option<PathBuf>,
 
     /// Expansion card to plug in, up to four; repeat it or separate them with
-    /// commas. Replaces emulator.cards.
+    /// commas. ps2 goes on the gpio card. Replaces emulator.cards.
     #[arg(long = "card", value_name = "CARD", value_delimiter = ',')]
     pub cards: Vec<Card>,
 

@@ -90,6 +90,7 @@ function onHello(event) {
   $('gpio-hint').textContent = has('gpio')
     ? 'Click a pin to connect something to it'
     : 'No GPIO card in this run'
+  prepareInput()
   loadWiring()
 }
 
@@ -159,6 +160,152 @@ $('save').onclick = () =>
     setTimeout(() => URL.revokeObjectURL(link.href), 1000)
   })
 $('fullscreen').onclick = () => $('screen').requestFullscreen()
+
+// Keyboard and mouse, through the PS/2 adapter on the GPIO card. A click on the
+// picture hands them to the machine and Esc brings them back.
+
+const hasInput = () => about?.cards.includes('ps2') ?? false
+
+// Scan codes of set 2; 0x100 stands for the 0xE0 some send first
+const SCAN_CODES = {
+  Escape: 0x76, F1: 0x05, F2: 0x06, F3: 0x04, F4: 0x0c, F5: 0x03, F6: 0x0b, F7: 0x83, F8: 0x0a, F9: 0x01, F10: 0x09,
+  F11: 0x78, F12: 0x07, PrintScreen: 0x17c, ScrollLock: 0x7e, Pause: 0x177,
+  Backquote: 0x0e, Digit1: 0x16, Digit2: 0x1e, Digit3: 0x26, Digit4: 0x25, Digit5: 0x2e, Digit6: 0x36, Digit7: 0x3d,
+  Digit8: 0x3e, Digit9: 0x46, Digit0: 0x45, Minus: 0x4e, Equal: 0x55, Backspace: 0x66,
+  Tab: 0x0d, KeyQ: 0x15, KeyW: 0x1d, KeyE: 0x24, KeyR: 0x2d, KeyT: 0x2c, KeyY: 0x35, KeyU: 0x3c, KeyI: 0x43, KeyO: 0x44,
+  KeyP: 0x4d, BracketLeft: 0x54, BracketRight: 0x5b, Backslash: 0x5d,
+  CapsLock: 0x58, KeyA: 0x1c, KeyS: 0x1b, KeyD: 0x23, KeyF: 0x2b, KeyG: 0x34, KeyH: 0x33, KeyJ: 0x3b, KeyK: 0x42,
+  KeyL: 0x4b, Semicolon: 0x4c, Quote: 0x52, Enter: 0x5a,
+  ShiftLeft: 0x12, IntlBackslash: 0x61, KeyZ: 0x1a, KeyX: 0x22, KeyC: 0x21, KeyV: 0x2a, KeyB: 0x32, KeyN: 0x31,
+  KeyM: 0x3a, Comma: 0x41, Period: 0x49, Slash: 0x4a, ShiftRight: 0x59,
+  ControlLeft: 0x14, AltLeft: 0x11, Space: 0x29, AltRight: 0x111, ControlRight: 0x114, ContextMenu: 0x12f,
+  Insert: 0x170, Home: 0x16c, PageUp: 0x17d, Delete: 0x171, End: 0x169, PageDown: 0x17a,
+  ArrowUp: 0x175, ArrowLeft: 0x16b, ArrowDown: 0x172, ArrowRight: 0x174,
+  NumLock: 0x77, NumpadDivide: 0x14a, NumpadMultiply: 0x7c, NumpadSubtract: 0x7b, NumpadAdd: 0x79, NumpadEnter: 0x15a,
+  NumpadDecimal: 0x71, Numpad0: 0x70, Numpad1: 0x69, Numpad2: 0x72, Numpad3: 0x7a, Numpad4: 0x6b, Numpad5: 0x73,
+  Numpad6: 0x74, Numpad7: 0x6c, Numpad8: 0x75, Numpad9: 0x7d,
+}
+const CAPS_IS_A_LATCH = navigator.platform.startsWith('Mac')
+
+const screenBox = $('screen')
+const heldKeys = new Set()
+const mouse = { x: 0, y: 0, buttons: 0 }
+let captured = false
+
+function prepareInput() {
+  releaseInput()
+  screenBox.classList.toggle('input', hasInput())
+  screenBox.tabIndex = hasInput() ? 0 : -1
+  showInputHint()
+}
+
+function showInputHint() {
+  $('monitor').classList.toggle('captured', captured)
+  $('capture-hint').textContent = !hasInput()
+    ? ''
+    : captured
+      ? 'Esc gives your mouse and keyboard back'
+      : 'Click the picture to use your mouse and keyboard there'
+}
+
+async function captureInput() {
+  if (captured || !hasInput()) return
+  captured = true
+  screenBox.classList.add('captured')
+  screenBox.focus()
+  showInputHint()
+  await lockPointer()
+}
+
+async function lockPointer() {
+  try {
+    // Without this the pointer stops at the edge of the window
+    await screenBox.requestPointerLock()
+  } catch {
+    // Refused, for one right after Esc. The mouse still works over the page
+    // and the next click tries again.
+  }
+}
+
+function releaseInput() {
+  if (!captured) return
+  captured = false
+  screenBox.classList.remove('captured')
+  for (const code of heldKeys) send(JSON.stringify({ key: code, down: false }))
+  heldKeys.clear()
+  mouse.buttons = 0
+  sendMouse()
+  if (document.pointerLockElement) document.exitPointerLock()
+  screenBox.blur()
+  showInputHint()
+}
+
+function sendMouse() {
+  const x = Math.trunc(mouse.x)
+  const y = Math.trunc(mouse.y)
+  mouse.x -= x
+  mouse.y -= y
+  send(JSON.stringify({ mouse: [x, y, mouse.buttons] }))
+}
+
+screenBox.onmousedown = event => {
+  if (!hasInput()) return
+  event.preventDefault()
+  // The click that starts it belongs to the page
+  if (!captured) return captureInput()
+  setButtons(event)
+  if (!document.pointerLockElement) lockPointer()
+}
+window.addEventListener('mousedown', event => {
+  if (!screenBox.contains(event.target)) releaseInput()
+})
+function setButtons(event) {
+  if (!captured || (event.buttons & 7) === mouse.buttons) return
+  mouse.buttons = event.buttons & 7
+  sendMouse()
+}
+window.addEventListener('mouseup', setButtons)
+window.addEventListener('mousemove', event => {
+  if (!captured) return
+  // As far on the machine's picture as on the screen
+  const scale = picture.width / picture.clientWidth
+  mouse.x += event.movementX * scale
+  mouse.y += event.movementY * scale
+})
+screenBox.oncontextmenu = event => {
+  if (hasInput()) event.preventDefault()
+}
+document.addEventListener('pointerlockchange', () => {
+  if (!document.pointerLockElement) releaseInput()
+})
+window.addEventListener('blur', releaseInput)
+
+function onKey(event) {
+  if (!captured) {
+    if (event.target === screenBox && event.type === 'keydown' && event.key === 'Enter') captureInput()
+    return
+  }
+  // Shortcuts of the browser and the system stay theirs
+  if (event.metaKey) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (event.code === 'Escape') return event.type === 'keydown' ? releaseInput() : undefined
+  const code = SCAN_CODES[event.code]
+  if (!code || event.repeat) return
+  if (event.code === 'CapsLock' && CAPS_IS_A_LATCH) {
+    // Reported once as pressed and once as released, for every other press
+    send(JSON.stringify({ key: code, down: true }))
+    send(JSON.stringify({ key: code, down: false }))
+    return
+  }
+  const down = event.type === 'keydown'
+  if (down === heldKeys.has(code)) return
+  if (down) heldKeys.add(code)
+  else heldKeys.delete(code)
+  send(JSON.stringify({ key: code, down }))
+}
+window.addEventListener('keydown', onKey, true)
+window.addEventListener('keyup', onKey, true)
 
 // Console
 
@@ -304,7 +451,14 @@ let outputs = '0000'
 /** What is connected to each pin: { part, on } */
 let wiring = {}
 
-const wiringKey = () => `wiring:${about.project}:${about.machine.split('_')[1]}`
+const wiringKey = () => `wiring:${about.project}:${about.machine.split('_')[1]}${hasInput() ? ':ps2' : ''}`
+
+// The PS/2 adapter takes the whole of J2
+const ADAPTER_PINS = [
+  'keyboard clock, out', 'keyboard data, out', 'mouse clock, out', 'mouse data, out', '', '', '', '',
+  'keyboard clock', 'keyboard data', 'mouse clock', 'mouse data', '', '', '', '',
+]
+const taken = pin => hasInput() && pin < ADAPTER_PINS.length
 
 function loadWiring() {
   try {
@@ -406,11 +560,12 @@ function buildPin(pin) {
   button.oncontextmenu = event => {
     event.preventDefault()
     press(false)
-    openMenu(pin, button)
+    if (!taken(pin)) openMenu(pin, button)
   }
   button.onclick = () => {
     const wired = wiring[pin]
     if (wired?.part === 'button') return
+    if (taken(pin)) return
     if (wired?.part !== 'switch') return openMenu(pin, button)
     wired.on = !wired.on
     ground(pin, wired.on)
@@ -453,13 +608,15 @@ function drawPins() {
       ? `The program writes 1 to ${nameOf(pin)} while the ${part} pulls it to 0. On a real card this can damage the chip`
       : led && !output
         ? `Port ${nameOf(pin)[0]} is an input. The LED lights once the program makes it an output and writes 1`
-        : `${nameOf(pin)} ${state}`
+        : `${nameOf(pin)} ${state}${taken(pin) ? `: PS/2 ${ADAPTER_PINS[pin] || 'adapter, not used'}` : ''}`
+    button.setAttribute('aria-disabled', taken(pin))
   })
   for (const title of document.querySelectorAll('.port')) {
     const output = outputs[title.dataset.port] === '1'
     title.classList.toggle('out', output)
     title.lastChild.textContent = output ? 'output' : 'input'
   }
+  document.querySelector('.supply span').textContent = hasInput() ? 'J2: PS/2' : 'J2'
   $('clear').hidden = $('headers').hidden || Object.keys(wiring).length === 0
 }
 
@@ -522,6 +679,7 @@ function draw() {
     scopeStale = false
     drawScope()
   }
+  if (captured && (Math.trunc(mouse.x) || Math.trunc(mouse.y))) sendMouse()
   requestAnimationFrame(draw)
 }
 draw()

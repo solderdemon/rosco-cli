@@ -281,6 +281,8 @@ pub enum Card {
     Ym2149,
     /// More memory.
     Ram,
+    /// PS/2 keyboard and mouse, on the GPIO card.
+    Ps2,
 }
 
 impl fmt::Display for Card {
@@ -291,6 +293,7 @@ impl fmt::Display for Card {
             Self::Video => "video",
             Self::Ym2149 => "ym2149",
             Self::Ram => "ram",
+            Self::Ps2 => "ps2",
         })
     }
 }

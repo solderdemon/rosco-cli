@@ -93,7 +93,8 @@
 # rom_path = "/home/you/rosco-emulator/roms"
 # sd_card = "sdcard.img"
 # Expansion cards on the busboard, up to four of gpio, video, ym2149 and ram.
-# Without this only `--ui` plugs any in: gpio, video and ym2149.
+# Without this only `--ui` plugs any in: gpio, video and ym2149. ps2 adds the
+# PS/2 keyboard and mouse to the gpio card and does not count as one of the four.
 # cards = ["gpio", "video"]
 # args = ["-nothrottle"]
 

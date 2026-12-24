@@ -321,7 +321,7 @@ impl Hub {
                 }
             }
             Message::Text(text) => {
-                if let Some(line) = pin_command(text)
+                if let Some(line) = command(text)
                     && let Some(mut commands) = inner.commands.as_ref()
                 {
                     let _ = commands.write_all(line.as_bytes());
@@ -332,12 +332,26 @@ impl Hub {
     }
 }
 
-/// `{"pin": 3, "ground": true}` as the line the bridge understands.
-fn pin_command(text: &str) -> Option<String> {
+/// What the page asks of the machine, as the line the bridge understands:
+/// `{"pin": 3, "ground": true}`, `{"key": 28, "down": true}` with a PS/2 scan
+/// code, or `{"mouse": [5, -2, 1]}` with the movement and the buttons held.
+fn command(text: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
-    let pin = value["pin"].as_u64().filter(|pin| *pin < 32)?;
-    let ground = value["ground"].as_bool()?;
-    Some(format!("P{pin} {}\n", u8::from(ground)))
+    if let Some(pin) = value["pin"].as_u64() {
+        let ground = value["ground"].as_bool()?;
+        return (pin < 32).then(|| format!("P{pin} {}\n", u8::from(ground)));
+    }
+    if let Some(key) = value["key"].as_u64() {
+        let down = value["down"].as_bool()?;
+        return (key < 0x200).then(|| format!("K{key} {}\n", u8::from(down)));
+    }
+    let mouse = value["mouse"].as_array()?;
+    let [x, y, buttons] = mouse.as_slice() else {
+        return None;
+    };
+    let movement = |value: &serde_json::Value| Some(value.as_i64()?.clamp(-4096, 4096));
+    let buttons = buttons.as_u64().filter(|buttons| *buttons < 8)?;
+    Some(format!("M{} {} {buttons}\n", movement(x)?, movement(y)?))
 }
 
 fn replaced() -> Message {
@@ -821,14 +835,20 @@ mod tests {
     }
 
     #[test]
-    fn pin_commands_are_checked_before_they_are_passed_on() {
-        assert_eq!(
-            pin_command(r#"{"pin": 31, "ground": true}"#).as_deref(),
-            Some("P31 1\n")
-        );
-        assert_eq!(pin_command(r#"{"pin": 32, "ground": true}"#), None);
-        assert_eq!(pin_command(r#"{"pin": 1}"#), None);
-        assert_eq!(pin_command("P1 1"), None);
+    fn commands_are_checked_before_they_are_passed_on() {
+        for (text, line) in [
+            (r#"{"pin": 31, "ground": true}"#, Some("P31 1\n")),
+            (r#"{"pin": 32, "ground": true}"#, None),
+            (r#"{"pin": 1}"#, None),
+            (r#"{"key": 373, "down": false}"#, Some("K373 0\n")),
+            (r#"{"key": 512, "down": true}"#, None),
+            (r#"{"mouse": [5, -99999, 1]}"#, Some("M5 -4096 1\n")),
+            (r#"{"mouse": [5, 0, 8]}"#, None),
+            (r#"{"mouse": [5, "0\nP1 1", 0]}"#, None),
+            ("P1 1", None),
+        ] {
+            assert_eq!(command(text).as_deref(), line, "{text}");
+        }
     }
 
     #[test]
