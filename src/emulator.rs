@@ -639,8 +639,12 @@ fn accept_console(
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
+                // macOS and the BSDs hand the listener's non-blocking mode on
+                // to the connection, where every pause would look like an end
+                // and a read timeout would mean nothing.
                 stream
-                    .set_nodelay(true)
+                    .set_nonblocking(false)
+                    .and_then(|()| stream.set_nodelay(true))
                     .context("could not configure the emulator console connection")?;
                 return Ok(stream);
             }
