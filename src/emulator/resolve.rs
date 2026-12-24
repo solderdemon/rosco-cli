@@ -34,14 +34,14 @@ fn resolve_program_with(
         .unwrap_or_else(|| PathBuf::from(DEFAULT_PROGRAM));
 
     // The emulator's own build is called `rosco` too, so this could be us.
-    if let Ok(current) = std::env::current_exe() {
-        if same_file(&program, &current) {
-            bail!(
-                "the configured emulator ({}) is this CLI itself; \
-                 point emulator.program or ROSCO_EMULATOR at the emulator binary",
-                program.display()
-            );
-        }
+    if let Ok(current) = std::env::current_exe()
+        && same_file(&program, &current)
+    {
+        bail!(
+            "the configured emulator ({}) is this CLI itself; \
+             point emulator.program or ROSCO_EMULATOR at the emulator binary",
+            program.display()
+        );
     }
 
     Ok(program)

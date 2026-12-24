@@ -18,7 +18,7 @@ pub fn encode(payload: &[u8]) -> Option<Vec<u8>> {
     let mut indexed = Vec::with_capacity(count);
     // Neighbours are mostly the same colour.
     let mut last: Option<([u8; 3], u8)> = None;
-    for pixel in pixels.chunks_exact(4) {
+    for pixel in pixels.as_chunks::<4>().0 {
         // 0xAARRGGBB in memory order.
         let colour = [pixel[2], pixel[1], pixel[0]];
         let index = match last {
@@ -55,7 +55,7 @@ pub fn encode(payload: &[u8]) -> Option<Vec<u8>> {
 
 fn encode_true_colour(width: u16, height: u16, pixels: &[u8]) -> Vec<u8> {
     let mut out = picture_header(24, width, height, 0);
-    for pixel in pixels.chunks_exact(4) {
+    for pixel in pixels.as_chunks::<4>().0 {
         out.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
     }
     out
