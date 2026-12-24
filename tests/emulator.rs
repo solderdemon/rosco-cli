@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rosco_cli::config::Card;
+use rosco_cli::console;
 use rosco_cli::emulator::{self, EmulatorOptions, Runner};
 use rosco_cli::ihex::{self, HexOptions};
 
@@ -40,7 +41,7 @@ fn captures_the_firmware_power_on_self_test() {
     let output =
         emulator::capture(&options(program, "rosco_6502"), 8).expect("the emulator should run");
 
-    let plain = emulator::strip_ansi(&output);
+    let plain = console::strip_ansi(&output);
     assert!(
         plain.contains("Memory checks: passed"),
         "firmware self test did not pass; console was:\n{output}"
@@ -64,7 +65,7 @@ fn runs_a_program_loaded_straight_into_memory() {
     let output = emulator::capture(&options, 8).expect("the emulator should run");
 
     assert!(
-        emulator::strip_ansi(&output).contains("QUICKLOAD OK"),
+        console::strip_ansi(&output).contains("QUICKLOAD OK"),
         "the loaded program did not run; console was:\n{output}"
     );
 }
@@ -182,7 +183,7 @@ fn loads_a_program_through_the_firmware_monitor() {
     // memory intact and the run command started them.
     let printed = read_for(&mut console, Duration::from_secs(10), "OK");
     assert!(
-        emulator::strip_ansi(&printed).contains("OK"),
+        console::strip_ansi(&printed).contains("OK"),
         "the loaded program did not run; console was:\n{printed}"
     );
 }

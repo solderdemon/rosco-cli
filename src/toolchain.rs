@@ -1,21 +1,16 @@
-//! The compilers a board needs when the build runs on this computer.
-//!
-//! Docker is the reproducible path and stays the default, but the 6502
-//! toolchain is one package away on every desktop system, and a build that
-//! does not have to start a container is worth having. This module knows what
-//! has to be present and, when something is not, what to type to get it.
+//! The compilers a build on this computer needs, and what installs them.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use crate::config::{Board, Config, Libc, ProjectKind};
 use crate::init::{self, ProjectPlan};
+use crate::process;
 
-/// A program the build calls by name.
 #[derive(Clone, Copy, Debug)]
 pub struct Tool {
     pub command: &'static str,
-    /// What it does, for the line `doctor` prints about it.
+    /// Shown by `doctor`.
     pub purpose: &'static str,
 }
 
@@ -34,8 +29,8 @@ const M68K_TOOLS: &[Tool] = &[
     },
 ];
 
-/// Separate because a newlib project without assembly never calls it, and
-/// the solderdemon_m68k SDK does not bring it.
+/// Separate because not every newlib project needs it, and the solderdemon_m68k
+/// SDK does not bring it.
 const VASM: Tool = Tool {
     command: "vasmm68k_mot",
     purpose: "assembler",
@@ -60,15 +55,14 @@ const MOS6502_TOOLS: &[Tool] = &[
     },
 ];
 
-/// What about a project decides which programs its host build calls.
+/// What decides which programs a build calls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Needs {
     pub board: Board,
-    /// A C program for the rosco_m68k that links the toolchain's own newlib,
-    /// which the solderdemon_m68k SDK can build as well.
+    /// Links the toolchain's own newlib, which the solderdemon_m68k SDK can do
+    /// too.
     newlib: bool,
-    /// Whether anything in the build is assembled with vasm: the bundled
-    /// libraries, a firmware, or the project's own sources.
+    /// For the bundled libraries, a firmware, or the project's own sources.
     vasm: bool,
 }
 
@@ -83,7 +77,6 @@ impl Needs {
         }
     }
 
-    /// What building the project that is there now takes.
     pub fn of_project(project_root: &Path, config: &Config) -> Self {
         Self::new(
             config.project.board,
@@ -93,9 +86,7 @@ impl Needs {
         )
     }
 
-    /// What building a project `init` has just been asked for will take. The
-    /// newlib template has no assembly in it, and `init` offers newlib to C
-    /// programs only.
+    /// The newlib template has no assembly in it.
     pub fn of_plan(plan: &ProjectPlan) -> Self {
         let offered = init::offers_libc(plan.board, plan.kind, plan.language);
         let libc = if offered { plan.libc } else { Libc::Bundled };
@@ -103,8 +94,7 @@ impl Needs {
     }
 }
 
-/// Whether the newlib Makefile would find something for vasm: it assembles
-/// the `.asm` files directly in the directory it builds in.
+/// The newlib Makefile only assembles files directly in its directory.
 fn has_asm_sources(directory: &Path) -> bool {
     std::fs::read_dir(directory).is_ok_and(|entries| {
         entries
@@ -128,35 +118,24 @@ pub fn missing(needs: Needs) -> Vec<&'static Tool> {
         .collect()
 }
 
-/// Whether a program of this name can be started at all.
-///
-/// Only that it runs is interesting; tools differ on what they make of
-/// `--version` and some of them report failure after printing it.
+/// Whether it starts is all that counts: some tools fail after printing their
+/// version.
 pub fn available(command: &str) -> bool {
-    Command::new(command)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok()
+    process::run_silently(Command::new(command).arg("--version")).is_ok()
 }
 
-/// Builds and installs the solderdemon_m68k SDK, from beside its checkout.
-/// Installing it already takes the compiler the first step builds, so PATH is
-/// set in between.
+/// `make install` needs the compiler that the first step builds, hence PATH.
 const SDK_INSTALL: &str = "cd solderdemon_m68k-sdk && toolchain/build-toolchain.sh && \
      export PATH=\"$HOME/opt/solderdemon_m68k/bin:$PATH\" && make install";
 
 const TAP_INSTALL: &str = "brew tap rosco-m68k/toolchain && \
      brew install rosco-m68k-toolchain@13 vasm-all srecord";
 
-/// The commands that install what a project needs on this system, best first.
-/// Any one of them is enough; there may be none worth recommending.
+/// Best first; any one of them is enough. There may be none.
 pub fn install_hints(needs: Needs) -> Vec<String> {
     match needs.board {
-        // The rosco_m68k cross-compiler is not in any distribution's archive,
-        // and neither way of installing it is for Windows.
+        // No distribution has the cross-compiler, and neither way of installing
+        // it is for Windows.
         Board::RoscoM68k if cfg!(windows) => Vec::new(),
         Board::RoscoM68k if needs.newlib => {
             let mut sdk = SDK_INSTALL.to_string();
@@ -173,7 +152,6 @@ pub fn install_hints(needs: Needs) -> Vec<String> {
     }
 }
 
-/// What this system installs packages with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PackageManager {
     Apt,
@@ -207,8 +185,7 @@ fn package_manager() -> Option<PackageManager> {
     from_os_release(&release)
 }
 
-/// Reads the distribution family out of `/etc/os-release`. `ID_LIKE` is what
-/// makes this work on the derivatives, which outnumber their parents.
+/// `ID_LIKE` covers the derivatives.
 fn from_os_release(release: &str) -> Option<PackageManager> {
     let names: Vec<String> = release
         .lines()
@@ -235,8 +212,7 @@ fn from_os_release(release: &str) -> Option<PackageManager> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::ProjectLanguage;
-    use crate::config::{Target, Toolchain};
+    use crate::config::{ProjectLanguage, Target, Toolchain};
     use crate::init::EmulatorSetup;
 
     fn calls(needs: Needs, command: &str) -> bool {

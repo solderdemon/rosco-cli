@@ -1,7 +1,5 @@
-//! `rosco update`: replace this binary with the latest release.
-//!
-//! The release's own installer does the work, so an update lands exactly as a
-//! fresh install would, with no second copy of the download logic here.
+//! `rosco update`: installs the latest release with the release's own
+//! installer.
 
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -17,7 +15,7 @@ const INSTALLER: &str = "rosco-cli-installer.ps1";
 #[cfg(not(windows))]
 const INSTALLER: &str = "rosco-cli-installer.sh";
 
-/// How each installer spells the version it installs.
+/// How each installer spells its version.
 #[cfg(windows)]
 const VERSION_LINE: (&str, char) = ("$app_version = '", '\'');
 #[cfg(not(windows))]
@@ -41,21 +39,19 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-/// The file to replace, which behind a symlink is not the path that was run.
+/// Behind a symlink this is not the path that was run.
 #[cfg(not(windows))]
 fn installed_path() -> std::io::Result<PathBuf> {
     std::env::current_exe().and_then(fs::canonicalize)
 }
 
-/// Left as Windows reports it: `canonicalize` would yield a `\\?\` path,
-/// which PowerShell does not accept.
+/// `canonicalize` would yield a `\\?\` path, which PowerShell does not accept.
 #[cfg(windows)]
 fn installed_path() -> std::io::Result<PathBuf> {
     std::env::current_exe()
 }
 
-/// The installer writes to `<root>/bin`, so only a binary in a `bin`
-/// directory can be replaced where it is.
+/// The installer writes to `<root>/bin`, so the binary has to be in a `bin`.
 fn install_root(exe: &Path) -> Result<&Path> {
     exe.parent()
         .filter(|dir| dir.file_name().is_some_and(|name| name == "bin"))
@@ -68,8 +64,7 @@ fn install_root(exe: &Path) -> Result<&Path> {
         })
 }
 
-/// `curl`, which Windows and macOS ship, or else `wget`, which is what some
-/// Linux distributions have instead.
+/// Some Linux distributions only have `wget`.
 fn download(url: &str) -> Result<String> {
     let curl: &[&str] = &["--proto", "=https", "--tlsv1.2", "-LsSf", url];
     for (program, args) in [("curl", curl), ("wget", &["-qO-", url])] {
@@ -106,7 +101,6 @@ fn parse_version(version: &str) -> Result<(u64, u64, u64)> {
     }
 }
 
-/// Point the installer at the running copy and leave `PATH` as it is.
 fn configure<'a>(command: &'a mut Command, root: &Path) -> &'a mut Command {
     command
         .env("ROSCO_CLI_INSTALL_DIR", root)
@@ -119,7 +113,7 @@ fn install(script: &str, root: &Path, _exe: &Path) -> Result<()> {
         .stdin(Stdio::piped())
         .spawn()
         .context("cannot run sh")?;
-    // Dropping the pipe after the write is what tells `sh` the script ended.
+    // Closing the pipe tells `sh` that the script ended.
     child
         .stdin
         .take()
@@ -133,16 +127,15 @@ fn install(script: &str, root: &Path, _exe: &Path) -> Result<()> {
 
 #[cfg(windows)]
 fn install(script: &str, root: &Path, exe: &Path) -> Result<()> {
-    // Windows will not overwrite a running program but will let it be
-    // renamed. The renamed file is removed by the next update.
+    // Windows does not overwrite a running program but lets it be renamed. The
+    // next update removes the renamed file.
     let old = exe.with_extension("exe.old");
     let _ = fs::remove_file(&old);
     let file = std::env::temp_dir().join(format!("rosco-update-{}.ps1", std::process::id()));
     fs::File::create(&file)?.write_all(script.as_bytes())?;
     fs::rename(exe, &old).with_context(|| format!("cannot move {}", exe.display()))?;
 
-    // Under PowerShell 7 this variable names modules that Windows PowerShell
-    // cannot load, and the installer needs its own.
+    // PowerShell 7 sets this to modules that Windows PowerShell cannot load.
     let status = configure(&mut Command::new("powershell"), root)
         .env_remove("PSModulePath")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])

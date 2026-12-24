@@ -1,32 +1,25 @@
-//! What happens when the emulator is not on this computer yet.
-//!
-//! Nothing here decides anything on its own: a missing emulator has three
-//! answers - its image, a build already here, or one built from source - so
-//! the question is asked rather than reported as a failure. The answer is
-//! written to the settings, so it is asked once and not on every run.
+//! Offers ways to get an emulator when there is none, and saves the answer so
+//! that it is asked once.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-use crate::build::{self, Probe};
 use crate::config::{self, Config, EmulatorSource};
+use crate::docker::{self, Probe};
 use crate::emulator::{self, DEFAULT_PROGRAM, PROGRAM_ENV, Runner};
+use crate::process;
 use crate::prompt::{self, Choice};
 use crate::settings;
 use crate::toolchain;
 
 const REPOSITORY: &str = "https://github.com/solderdemon/rosco-emulator";
 
-/// The emulator source tree's own name for its build, which is this CLI's
-/// name too; it is only ever used from inside the tree it was built in.
+/// The emulator's own name for its build, which is this CLI's name too.
 const BUILT_BINARY: &str = "rosco";
 
-/// What runs the machine this time, having made sure it is actually there.
-///
-/// This is `emulator::resolve_runner` plus the conversation that follows when
-/// what it resolved to cannot run.
+/// `emulator::resolve_runner`, plus a conversation if that cannot run.
 pub fn ready(
     config: &Config,
     project_root: Option<&Path>,
@@ -38,8 +31,7 @@ pub fn ready(
             if let Some(found) = locate(program).or_else(|| inside(program)) {
                 return Ok(Runner::Program(found));
             }
-            // A path on the command line is an answer to this question
-            // already, so a wrong one is a typo to report, not a menu.
+            // A wrong path on the command line is a typo, not a question.
             if let Some(given) = from_cli {
                 bail!(
                     "no emulator at {}; --emulator-path takes the emulator binary, or the \
@@ -49,18 +41,23 @@ pub fn ready(
             }
             offer(config, project_root, &missing_program(config, program), 0)
         }
-        Runner::Image { .. } => match build::docker_probe()? {
-            Probe::Ready => Ok(runner),
-            Probe::Missing => offer(config, project_root, NO_DOCKER, 1),
-            Probe::Refused(stderr) => {
-                offer(config, project_root, &build::refusal_message(&stderr), 1)
-            }
+        Runner::Image { .. } => match docker_problem()? {
+            Some(problem) => offer(config, project_root, &problem, 1),
+            None => Ok(runner),
         },
     }
 }
 
-/// Says what is missing, then asks what to do about it. `start` is the answer
-/// worth trying first, which is never the one that just failed.
+fn docker_problem() -> Result<Option<String>> {
+    Ok(match docker::probe()? {
+        Probe::Ready => None,
+        Probe::Missing => Some(NO_DOCKER.to_string()),
+        Probe::Refused(stderr) => Some(docker::refusal_message(&stderr)),
+    })
+}
+
+/// `start` is the answer selected first, which should not be the one that just
+/// failed.
 fn offer(
     config: &Config,
     project_root: Option<&Path>,
@@ -80,8 +77,7 @@ fn offer(
             2 => use_existing(config, project_root)?,
             _ => bail!("no emulator chosen.\n{ADVICE}"),
         };
-        // Whatever went wrong has said so itself; the menu comes back so the
-        // run does not have to be started again to try something else.
+        // The reason has been printed; offer the menu again.
         if let Some(runner) = outcome {
             return Ok(runner);
         }
@@ -108,33 +104,21 @@ const CHOICES: &[Choice] = &[
     },
 ];
 
-/// The image needs nothing installed, so this is only ever as far as Docker
-/// itself. The image is pulled by the run that follows.
+/// The run that follows pulls the image.
 fn use_image(config: &Config, project_root: Option<&Path>) -> Result<Option<Runner>> {
-    match build::docker_probe()? {
-        Probe::Ready => {}
-        Probe::Missing => {
-            eprintln!("  {NO_DOCKER}");
-            return Ok(None);
-        }
-        Probe::Refused(stderr) => {
-            eprintln!("  {}", build::refusal_message(&stderr));
-            return Ok(None);
-        }
+    if let Some(problem) = docker_problem()? {
+        eprintln!("  {problem}");
+        return Ok(None);
     }
 
     remember(
         project_root,
         &[("emulator.source", EmulatorSource::Docker.to_string())],
     );
-    Ok(Some(Runner::Image {
-        name: config.emulator.docker.image.clone(),
-        platform: config.emulator.docker.platform.clone(),
-    }))
+    Ok(Some(Runner::image(config)))
 }
 
-/// Clones the emulator and builds it, which is a MAME build: long, and with
-/// dependencies of its own. Both are said out loud before anything starts.
+/// A MAME build is long and has dependencies, so it says so first.
 fn build_here(config: &Config, project_root: Option<&Path>) -> Result<Option<Runner>> {
     if let Some(missing) = missing_build_tools() {
         eprintln!("  {missing}");
@@ -234,9 +218,8 @@ fn compile(tree: &Path) -> Result<()> {
         .map(|count| count.get())
         .unwrap_or(1);
     eprintln!("Building the emulator in {}", tree.display());
-    // The Qt debugger is the one dependency worth dropping: nothing here ever
-    // opens a window, and without it the build needs no Qt installed at all.
-    // REGENIE=1 is what makes the makefile notice that choice.
+    // Nothing here opens a window, so do without Qt. REGENIE=1 makes the
+    // makefile notice.
     run(
         Command::new("make")
             .current_dir(tree)
@@ -247,8 +230,7 @@ fn compile(tree: &Path) -> Result<()> {
     )
 }
 
-/// Runs a step of the installation with its output left on the terminal:
-/// these take long enough that silence would look like a hang.
+/// Shows the output, because these take long.
 fn run(command: &mut Command, what: &str) -> Result<()> {
     let status = command
         .stdin(Stdio::null())
@@ -260,14 +242,12 @@ fn run(command: &mut Command, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Everything the emulator's build needs that is not here, as one sentence.
 fn missing_build_tools() -> Option<String> {
     let mut missing: Vec<&str> = ["git", "make", "python3", "c++"]
         .into_iter()
         .filter(|tool| !toolchain::available(tool))
         .collect();
-    // SDL is a library rather than a program, so pkg-config is what can be
-    // asked about it - and only when it is installed itself.
+    // SDL is a library, so only pkg-config can tell.
     if toolchain::available("pkg-config") && !pkg_config_has("sdl2") {
         missing.push("libsdl2-dev");
     }
@@ -292,17 +272,10 @@ fn missing_build_tools() -> Option<String> {
 }
 
 fn pkg_config_has(library: &str) -> bool {
-    Command::new("pkg-config")
-        .args(["--exists", library])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    process::succeeds(Command::new("pkg-config").args(["--exists", library]))
 }
 
-/// Saves the answer, and says where it went. Failing to write it costs the
-/// next run the same question and nothing more, so it is not an error.
+/// Failing to save only means being asked again.
 fn remember(project_root: Option<&Path>, settings: &[(&str, String)]) {
     let keys: Vec<&str> = settings.iter().map(|(key, _)| *key).collect();
     match settings::remember(project_root, settings) {
@@ -315,8 +288,8 @@ fn remember_program(config: &Config, project_root: Option<&Path>, program: &Path
     remember(project_root, &program_settings(config, program));
 }
 
-/// A path alone would be read past by settings that send every run to the
-/// image, so where that is what they say, the source is recorded with it.
+/// Settings that say to use the image would hide the path, so they are changed
+/// too.
 fn program_settings(config: &Config, program: &Path) -> Vec<(&'static str, String)> {
     let mut settings = vec![("emulator.program", program.display().to_string())];
     if config.emulator.source == EmulatorSource::Docker {
@@ -325,7 +298,6 @@ fn program_settings(config: &Config, program: &Path) -> Vec<(&'static str, Strin
     settings
 }
 
-/// Why there is nothing to run, named after whatever was consulted last.
 fn missing_program(config: &Config, program: &Path) -> String {
     if config.emulator.program.is_some() {
         format!(
@@ -350,14 +322,11 @@ const ADVICE: &str = "  \
      `rosco config set emulator.program <path>/rosco`.\n  \
      --emulator-path and ROSCO_EMULATOR point at one for a single run.";
 
-/// Where a build goes when the user has no opinion: beside the settings
-/// rather than in whatever directory the command happened to run in.
 fn default_source_dir() -> Result<PathBuf> {
     Ok(config::data_dir()?.join("rosco-emulator"))
 }
 
-/// `~` as the shell would have expanded it, since nothing here goes through
-/// one and a leading tilde is the natural thing to type.
+/// No shell expands what is typed at a prompt.
 fn expand_home(path: &Path) -> PathBuf {
     let Ok(rest) = path.strip_prefix("~") else {
         return path.to_path_buf();
@@ -375,8 +344,7 @@ fn home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// The emulator binary this name refers to, if it is there at all: a name on
-/// its own is looked up on `PATH`, anything else is taken as a path.
+/// A bare name is looked up on `PATH`; anything else is a path.
 pub fn locate(program: &Path) -> Option<PathBuf> {
     let bare = program
         .parent()
@@ -389,8 +357,7 @@ pub fn locate(program: &Path) -> Option<PathBuf> {
         .find_map(|directory| runnable(&directory.join(program)))
 }
 
-/// The emulator inside a directory, for a path that names the tree it was
-/// built in rather than the binary.
+/// For a path to the source tree instead of the binary.
 fn inside(directory: &Path) -> Option<PathBuf> {
     if !directory.is_dir() {
         return None;

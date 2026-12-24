@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
-use crate::config::{Board, Card, Libc, ProjectKind, Target};
+use crate::config::{Board, Card, Libc, ProjectKind, ProjectLanguage, Target, Toolchain};
 
 /// Build, upload, and monitor programs for rosco_m68k and rosco_6502.
 #[derive(Debug, Parser)]
@@ -87,24 +87,6 @@ pub struct InitArgs {
     pub yes: bool,
 }
 
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Deserialize, serde::Serialize,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum ProjectLanguage {
-    C,
-    Asm,
-}
-
-impl ProjectLanguage {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::C => "c",
-            Self::Asm => "asm",
-        }
-    }
-}
-
 #[derive(Debug, Args)]
 pub struct BuildArgs {
     /// Run the configured clean command before building.
@@ -126,6 +108,16 @@ pub struct ToolchainArgs {
     /// Build with the compilers installed on this computer.
     #[arg(long, overrides_with = "docker")]
     pub host: bool,
+}
+
+impl ToolchainArgs {
+    pub fn requested(self) -> Option<Toolchain> {
+        match (self.docker, self.host) {
+            (true, _) => Some(Toolchain::Docker),
+            (_, true) => Some(Toolchain::Host),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Args)]

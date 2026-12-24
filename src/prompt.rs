@@ -1,8 +1,4 @@
-//! The questions `rosco init` asks when it has a terminal to ask them in.
-//!
-//! Everything here has an option on the command line as well, and a default
-//! that a non-interactive run takes without asking, so a script never waits
-//! for an answer that is not coming.
+//! Questions on a terminal.
 
 use std::io::{IsTerminal, Write};
 
@@ -11,23 +7,17 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor};
 use crossterm::{cursor, queue, terminal};
 
-/// One answer to a question, with a word about what choosing it means.
-///
-/// The two are borrowed rather than owned so a question can be built out of
-/// what a previous run left behind as easily as out of constants.
 #[derive(Clone, Copy, Debug)]
 pub struct Choice<'a> {
     pub label: &'a str,
     pub detail: &'a str,
 }
 
-/// Whether questions can be asked at all: both ends of the conversation have
-/// to be a terminal, or the answers would go into a pipe unseen.
+/// Both ends have to be a terminal, or the questions would go unseen.
 pub fn is_interactive() -> bool {
     std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
-/// Prints the heading a run of questions belongs to.
 pub fn heading(text: &str) {
     let mut out = std::io::stderr();
     let _ = queue!(
@@ -39,7 +29,6 @@ pub fn heading(text: &str) {
     let _ = out.flush();
 }
 
-/// Asks for a line of text, offering `default` for an empty answer.
 pub fn text(question: &str, default: &str) -> Result<String> {
     let _raw = RawMode::enter()?;
     let mut answer = String::new();
@@ -66,7 +55,6 @@ pub fn text(question: &str, default: &str) -> Result<String> {
     Ok(answer)
 }
 
-/// Asks which of `choices` to use, starting on `default`.
 pub fn select(question: &str, choices: &[Choice<'_>], default: usize) -> Result<usize> {
     let _raw = RawMode::enter()?;
     let mut current = default.min(choices.len().saturating_sub(1));
@@ -83,7 +71,7 @@ pub fn select(question: &str, choices: &[Choice<'_>], default: usize) -> Result<
             }
             _ => {}
         }
-        // Back to the top of the block, ready to draw over it.
+        // Back to the top of the block, to draw over it.
         let mut out = std::io::stderr();
         queue!(out, cursor::MoveUp(choices.len() as u16 + 1))
             .context("could not redraw the question")?;
@@ -152,8 +140,7 @@ fn draw_choices(question: &str, choices: &[Choice<'_>], current: usize) -> Resul
         .map(|choice| choice.label.len())
         .max()
         .unwrap_or(0);
-    // The block is redrawn by moving up a fixed number of lines, so a detail
-    // long enough to wrap would leave the question behind on the screen.
+    // Redrawing moves up a fixed number of lines, so none of them may wrap.
     let room = terminal::size()
         .map(|(columns, _)| usize::from(columns))
         .unwrap_or(80)
@@ -180,7 +167,6 @@ fn draw_choices(question: &str, choices: &[Choice<'_>], current: usize) -> Resul
 const MARKER: &str = "  > ";
 const DETAIL_GAP: &str = "  ";
 
-/// `text` cut to `width` columns, with an ellipsis where it was cut.
 fn fit(text: &str, width: usize) -> String {
     if text.chars().count() <= width {
         return text.to_string();
@@ -219,8 +205,7 @@ fn clear_line() -> Result<()> {
     out.flush().context("could not redraw the question")
 }
 
-/// The next key pressed. Ctrl-C and Escape end the run rather than answering
-/// something the caller did not mean.
+/// Ctrl-C and Escape end the run.
 fn key() -> Result<KeyCode> {
     loop {
         let Event::Key(key) = event::read().context("could not read from the terminal")? else {
@@ -234,8 +219,7 @@ fn key() -> Result<KeyCode> {
             || (key.modifiers.contains(KeyModifiers::CONTROL)
                 && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('d')))
         {
-            // The terminal has to be its old self again before anything is
-            // printed about why we stopped.
+            // Restore the terminal before anything is printed.
             let _ = terminal::disable_raw_mode();
             eprintln!();
             bail!("cancelled");
@@ -244,11 +228,8 @@ fn key() -> Result<KeyCode> {
         if !key.modifiers.contains(KeyModifiers::CONTROL) {
             return Ok(key.code);
         }
-        // A terminal that sends a line feed for Enter is indistinguishable
-        // from one whose user held Ctrl and pressed J; either way the answer
-        // is finished. Every other combination is for something we do not do,
-        // and typing its letter into the answer would be worse than ignoring
-        // it.
+        // Some terminals send Ctrl-J or Ctrl-M for Enter. Other combinations
+        // are ignored rather than typed into the answer.
         if matches!(key.code, KeyCode::Char('j') | KeyCode::Char('m')) {
             return Ok(KeyCode::Enter);
         }

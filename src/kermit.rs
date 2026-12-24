@@ -1,9 +1,8 @@
-//! Minimal classic Kermit sender for rosco_m68k's serial bootloader.
+//! Minimal Kermit sender for rosco_m68k's serial bootloader.
 //!
-//! The protocol is deliberately isolated from CLI rendering. It implements
-//! short packets, Send-Init negotiation, control and 8th-bit quoting, block
+//! Short packets, Send-Init negotiation, control and 8th-bit quoting, block
 //! checks 1-3, and stop-and-wait retransmission. Long packets, windows, and
-//! repeat-count compression are not advertised.
+//! repeat counts are not advertised.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -130,8 +129,8 @@ fn encode_byte(output: &mut Vec<u8>, byte: u8, params: &Params) {
 
     let low = current & 0x7f;
     if low < 0x20 || low == 0x7f {
-        // Preserve bit 7 when rosco does not negotiate QBIN. Masking to `low`
-        // here corrupts bytes such as 0x8d while still passing packet checks.
+        // Without QBIN bit 7 has to survive: masking it corrupts bytes such as
+        // 0x8d, and the packet checks do not notice.
         output.extend([params.qctl, ctl(current)]);
     } else if low == params.qctl || params.qbin == Some(low) {
         output.extend([params.qctl, current]);

@@ -1,42 +1,32 @@
-//! Loading a program into a rosco_6502 board through its firmware monitor.
+//! Loads a program into a rosco_6502 through EWozMon's `L` command, which reads
+//! Intel hex.
 //!
-//! The 6502 firmware has no Kermit receiver. What it has is EWozMon's `L`
-//! command, which reads Intel hex records straight into memory and answers
-//! each accepted line with a full stop. That answer is the whole flow control
-//! there is - the UART has no other - so this sends one record at a time and
-//! waits to be told the board kept up.
-//!
-//! The records are produced here rather than taken from a `.hex` file next to
-//! the binary: the address a program loads at is a setting, the binary is what
-//! the build promises to produce, and one file is easier to be sure about than
-//! two.
+//! The monitor answers each record with a full stop. The UART has no other flow
+//! control, so records go one at a time.
 
 use std::io::{ErrorKind, Read, Write};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
-/// Bytes per record. Any more and a line grows past what the monitor's input
-/// buffer will hold.
+/// More would not fit the monitor's input buffer.
 const RECORD_LENGTH: usize = 16;
 
-/// What the monitor prints when it is ready to be sent records.
+/// Printed when the monitor is ready for records.
 const READY: &str = "Start Intel hex file load:";
-/// ... and when it has read the end-of-file record.
+/// Printed after the end-of-file record.
 const FINISHED: &str = "Load ";
 const SUCCEEDED: &str = "successful";
 
-/// Answers to a single record.
 const ACCEPTED: u8 = b'.';
 const REJECTED: u8 = b'X';
 
 #[derive(Clone, Copy, Debug)]
 pub struct HexOptions {
-    /// Where the program is loaded, and where it is started afterwards.
+    /// Also where it is started.
     pub load_address: u16,
-    /// How long to wait for the monitor to answer.
     pub reply_timeout: Duration,
-    /// How many times a record rejected for its checksum is sent again.
+    /// For a record rejected for its checksum.
     pub max_retries: u32,
 }
 
@@ -47,10 +37,7 @@ pub struct TransferProgress {
     pub total: usize,
 }
 
-/// Loads `bytes` into the board and starts them.
-///
-/// The board has to be sitting at the monitor prompt: that is where it is
-/// after a reset, and where a program that returns leaves it.
+/// Loads `bytes` and starts them. The board has to be at the monitor prompt.
 pub fn send_program<S: Read + Write + ?Sized>(
     console: &mut S,
     name: &str,
@@ -91,13 +78,10 @@ pub fn send_program<S: Read + Write + ?Sized>(
         bail!("the board rejected the transfer: {}", report.trim());
     }
 
-    // Nothing else starts it: the monitor has the program in memory and is
-    // waiting for the next command.
     write_command(console, &format!("{:04X}R", options.load_address))
 }
 
-/// The Intel hex records for `bytes` loaded at `load_address`, without the
-/// end-of-file record.
+/// Without the end-of-file record.
 pub fn records(bytes: &[u8], load_address: u16) -> Result<Vec<String>> {
     let end = usize::from(load_address) + bytes.len();
     if end > 0x1_0000 {
@@ -139,10 +123,7 @@ fn record(address: u16, kind: u8, data: &[u8]) -> String {
     line
 }
 
-/// Sends one record and waits to hear that it arrived intact.
-///
-/// A rejected record can simply be sent again: every record carries its own
-/// address, so the second copy lands exactly where the first one did.
+/// A rejected record can be sent again, because each carries its address.
 fn send_record<S: Read + Write + ?Sized>(
     console: &mut S,
     record: &str,
@@ -163,23 +144,16 @@ fn send_record<S: Read + Write + ?Sized>(
     unreachable!("the loop returns or fails on its last attempt")
 }
 
-/// The hex loader ends a record on a line feed and finds the colon itself, so
-/// both characters are sent and nothing else has to be true of the line.
+/// The loader ends a record on the line feed.
 fn write_record<S: Read + Write + ?Sized>(console: &mut S, record: &str) -> Result<()> {
     write(console, &format!("{record}\r\n"))
 }
 
-/// A command to the monitor ends with a carriage return and nothing else.
+/// Ends with a carriage return only: the loader would count a line feed as a
+/// damaged record.
 ///
-/// The line feed matters: the loader reads it as the end of a record, and a
-/// record with no colon in it is one it counts as damaged. A stray line feed
-/// left over from the `L` command would fail the whole transfer.
-///
-/// The characters go one at a time. The monitor echoes what it is typed and
-/// the UART holds only a few bytes, so a command that arrives in one burst
-/// while the board is still printing loses characters out of the middle of
-/// itself - which is how `0800R` becomes `080`, and a program that was loaded
-/// perfectly well never starts.
+/// Sent one character at a time, because the UART holds only a few bytes and a
+/// burst loses some while the board is still printing.
 fn write_command<S: Read + Write + ?Sized>(console: &mut S, command: &str) -> Result<()> {
     settle(console);
     for character in command.bytes().chain(std::iter::once(b'\r')) {
@@ -192,7 +166,7 @@ fn write_command<S: Read + Write + ?Sized>(console: &mut S, command: &str) -> Re
     Ok(())
 }
 
-/// Long enough for the board to have echoed the previous character.
+/// Long enough for the board to echo a character.
 const KEYSTROKE_PAUSE: Duration = Duration::from_millis(5);
 
 fn write<S: Read + Write + ?Sized>(console: &mut S, text: &str) -> Result<()> {
@@ -208,7 +182,7 @@ fn wait_for_answer<S: Read + Write + ?Sized>(console: &mut S, timeout: Duration)
     loop {
         match console.read(&mut byte) {
             Ok(1) if byte[0] == ACCEPTED || byte[0] == REJECTED => return Ok(byte[0]),
-            // Anything else is the board talking about something else.
+            // Something else the board prints.
             Ok(_) => {}
             Err(error) if is_quiet(&error) => {}
             Err(error) => return Err(error).context("could not read from the board"),
@@ -219,7 +193,7 @@ fn wait_for_answer<S: Read + Write + ?Sized>(console: &mut S, timeout: Duration)
     }
 }
 
-/// Reads until `needle` has been seen, and returns everything read.
+/// Returns everything read.
 fn wait_for<S: Read + Write + ?Sized>(
     console: &mut S,
     needle: &str,
@@ -246,8 +220,7 @@ fn wait_for<S: Read + Write + ?Sized>(
     }
 }
 
-/// Collects what follows a message the board has started printing, so that a
-/// failure can be quoted in its own words. Silence just ends the line.
+/// So that a failure can be quoted in the board's own words.
 fn read_rest_of_line<S: Read + Write + ?Sized>(
     console: &mut S,
     mut seen: String,
@@ -272,10 +245,7 @@ fn read_rest_of_line<S: Read + Write + ?Sized>(
     }
 }
 
-/// Waits for the board to stop talking, and throws away what it said.
-///
-/// A command typed over the top of something the monitor is still printing is
-/// a command it may only half hear.
+/// A command typed while the monitor is still printing may be only half heard.
 fn settle<S: Read + Write + ?Sized>(console: &mut S) {
     const QUIET: Duration = Duration::from_millis(100);
     let give_up = Instant::now() + Duration::from_secs(2);
@@ -290,8 +260,7 @@ fn settle<S: Read + Write + ?Sized>(console: &mut S) {
     }
 }
 
-/// A serial port with nothing to say reports a timeout every time its read
-/// window closes, which is normal rather than a fault.
+/// A serial port times out whenever it has nothing to say.
 fn is_quiet(error: &std::io::Error) -> bool {
     matches!(
         error.kind(),

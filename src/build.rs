@@ -1,20 +1,17 @@
-use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-use crate::cli::ProjectLanguage;
-use crate::config::{Board, Config, Libc, ProjectKind, Toolchain};
+use crate::config::{Board, Config, Libc, ProjectKind, ProjectLanguage, Toolchain};
+use crate::docker;
 use crate::init;
 use crate::toolchain::{self, Needs};
 
 const LIBRARY_LINKER_SCRIPT: &str = "libs/build/lib/ld/serial/hugerom_rosco_m68k_program.ld";
 
-/// Where the project is mounted inside the container. Keeping its own
-/// directory name means a Makefile that names its output after the directory
-/// it builds in - which both boards' conventions do - produces the same file
-/// in Docker as it does on this computer.
+/// The project is mounted below here under its own directory name, which is
+/// what both boards' Makefiles name their output after.
 const CONTAINER_WORKSPACE: &str = "/workspace";
 
 #[derive(Debug)]
@@ -32,9 +29,7 @@ pub fn build(project_root: &Path, config: &Config, clean: bool) -> Result<BuildO
             .context("clean command failed")?;
     }
 
-    // The m68k libraries are built once and then reused, so this only costs
-    // anything on the first build of a project. A firmware has nothing to
-    // link against: it is what the libraries would have been calling.
+    // Only costs anything on a project's first build.
     if needs_bundled_m68k_libraries(project_root, config) {
         runner
             .run(
@@ -46,8 +41,7 @@ pub fn build(project_root: &Path, config: &Config, clean: bool) -> Result<BuildO
 
     let mut args = config.build.args.clone();
     if config.project.board == Board::RoscoM68k && config.project.kind == ProjectKind::Program {
-        // software.mk names its output after the directory it builds in, and
-        // says so out loud rather than trusting the mount to be named right.
+        // Explicit, because software.mk goes by the name of the mount.
         args.push(format!(
             "PROGRAM_BASENAME={}",
             build_directory_name(config, project_root)?
@@ -76,8 +70,7 @@ fn needs_bundled_m68k_libraries(project_root: &Path, config: &Config) -> bool {
 }
 
 fn uses_external_m68k_libraries(config: &Config) -> bool {
-    // An explicit empty value overrides the host environment and makes the
-    // template Makefile fall back to its bundled libraries.
+    // An empty value overrides the host's and selects the bundled libraries.
     if let Some(directory) = config.build.environment.get("ROSCO_M68K_DIR") {
         return !directory.is_empty();
     }
@@ -87,12 +80,9 @@ fn uses_external_m68k_libraries(config: &Config) -> bool {
 
 const MAKEFILES: &[&str] = &["GNUmakefile", "makefile", "Makefile"];
 
-/// A directory holding nothing but a `kmain.c` is a program waiting for its
-/// Makefile and libraries, not a broken project. Those come from the same
-/// templates `rosco init` uses, and anything already there is left alone.
-///
-/// A project that builds some other way, somewhere else, or against
-/// libraries of its own is not second-guessed.
+/// Lets a directory with nothing but sources build, by adding what is missing
+/// from the `rosco init` templates. Projects with a build of their own are left
+/// alone.
 fn add_missing_support(project_root: &Path, config: &Config) -> Result<()> {
     if config.project.kind != ProjectKind::Program
         || config.build.program != "make"
@@ -131,8 +121,7 @@ fn add_missing_support(project_root: &Path, config: &Config) -> Result<()> {
     Ok(())
 }
 
-/// Which template the sources in a directory belong to: C wins, because a C
-/// program may well carry assembly beside it.
+/// C wins, because a C program may have assembly beside it.
 fn source_language(directory: &Path, board: Board) -> Result<Option<ProjectLanguage>> {
     let assembly: &[&str] = match board {
         Board::RoscoM68k => &["asm", "S", "s"],
@@ -164,21 +153,19 @@ fn build_directory_name(config: &Config, project_root: &Path) -> Result<String> 
         .context("cannot determine project directory name")
 }
 
-/// Runs the build command, either in the toolchain image or on this computer.
 struct Runner<'a> {
     project_root: &'a Path,
     config: &'a Config,
-    /// The mount point inside the container, when Docker is being used.
+    /// Mount point inside the container, when building in Docker.
     workspace: Option<String>,
 }
 
 impl<'a> Runner<'a> {
-    /// Checked before the first command runs, so a missing toolchain is one
-    /// clear sentence rather than a failure part-way through a build.
+    /// Fails before the first command runs if the toolchain is missing.
     fn prepare(project_root: &'a Path, config: &'a Config) -> Result<Self> {
         let workspace = match config.build.toolchain {
             Toolchain::Docker => {
-                ensure_docker_available()?;
+                docker::ensure_available()?;
                 let name = build_directory_name(config, project_root)?;
                 Some(format!("{CONTAINER_WORKSPACE}/{name}"))
             }
@@ -222,9 +209,8 @@ impl<'a> Runner<'a> {
         if let Some(platform) = &self.config.build.docker.platform {
             arguments.extend(["--platform".to_string(), platform.clone()]);
         }
-        // Generated files stay on the host, so they had better belong to the
-        // user who asked for them.
-        if let Some(user) = host_user() {
+        // Generated files stay on the host and should belong to the user.
+        if let Some(user) = docker::host_user() {
             arguments.extend(["--user".to_string(), user]);
         }
         arguments.extend(["--env".to_string(), "HOME=/tmp".to_string()]);
@@ -233,7 +219,7 @@ impl<'a> Runner<'a> {
         }
         arguments.extend([
             "--volume".to_string(),
-            format!("{}:{workspace}", docker_volume_source(self.project_root)),
+            format!("{}:{workspace}", docker::volume_source(self.project_root)),
             "--workdir".to_string(),
             container_path(workspace, directory),
             self.config.build.docker.image.clone(),
@@ -244,8 +230,7 @@ impl<'a> Runner<'a> {
     }
 }
 
-/// The build directory as the container sees it. Its own separators are not
-/// the container's, and `.` would leave a path no reader would recognise.
+/// Joined with `/`, whatever the host's separator is.
 fn container_path(workspace: &str, directory: &Path) -> String {
     let relative = directory
         .components()
@@ -262,25 +247,7 @@ fn container_path(workspace: &str, directory: &Path) -> String {
     }
 }
 
-/// What asking Docker for itself told us.
-pub enum Probe {
-    Ready,
-    Missing,
-    Refused(String),
-}
-
-/// Checked before the first container starts, so a missing or stopped Docker
-/// is one clear sentence instead of a failed `docker run`.
-pub fn ensure_docker_available() -> Result<()> {
-    match docker_probe()? {
-        Probe::Ready => Ok(()),
-        Probe::Missing => bail!("{NO_DOCKER}"),
-        Probe::Refused(stderr) => bail!("{}", refusal_message(&stderr)),
-    }
-}
-
-/// The same courtesy for a build that runs here: name everything that is
-/// missing at once, and say what installs it.
+/// Names everything that is missing at once, and what installs it.
 pub fn ensure_host_toolchain(needs: Needs) -> Result<()> {
     let missing = toolchain::missing(needs);
     if missing.is_empty() {
@@ -305,98 +272,6 @@ pub fn ensure_host_toolchain(needs: Needs) -> Result<()> {
     bail!("{message}")
 }
 
-/// Whether an image is already on this computer, so a pull can be announced
-/// rather than happening silently in the middle of something else.
-pub fn docker_image_available(image: &str) -> bool {
-    Command::new("docker")
-        .args(["image", "inspect", image])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
-/// Whether Docker would answer, and when it would not, why. The emulator asks
-/// this too, and offers something else instead of insisting on it.
-pub fn docker_probe() -> Result<Probe> {
-    let output = Command::new("docker")
-        .arg("info")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .output();
-
-    match output {
-        Ok(output) if output.status.success() => Ok(Probe::Ready),
-        Ok(output) => Ok(Probe::Refused(
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Probe::Missing),
-        Err(error) => Err(error).context("could not run docker"),
-    }
-}
-
-const NO_DOCKER: &str = "docker is not installed, or is not on PATH.\n  The toolchain runs in a container, so a build needs it: install Docker Desktop or Docker Engine, or build with the compilers on this computer with `rosco build --host`.";
-
-/// Docker is installed but would not answer. Its own words say why far better
-/// than a guess would, so they are quoted and only the remedy is added.
-pub fn refusal_message(stderr: &str) -> String {
-    let (headline, remedy) = if stderr.contains("permission denied") {
-        (
-            "docker is installed but this user cannot reach its daemon.",
-            "Add yourself to the docker group with `sudo usermod -aG docker $USER`, then log in again.",
-        )
-    } else {
-        (
-            "docker is installed but its daemon is not answering.",
-            "Start Docker Desktop, or `sudo systemctl start docker` on Linux.",
-        )
-    };
-
-    format!("{headline}\n  docker: {}\n  {remedy}", complaint(stderr))
-}
-
-fn complaint(stderr: &str) -> String {
-    let lines: Vec<&str> = stderr
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    lines
-        .iter()
-        .find(|line| {
-            line.starts_with("ERROR:") || line.contains("connect") || line.contains("denied")
-        })
-        .or_else(|| lines.first())
-        .map(|line| line.trim_start_matches("ERROR:").trim().to_string())
-        .unwrap_or_else(|| "docker info failed".to_string())
-}
-
-#[cfg(unix)]
-fn host_user() -> Option<String> {
-    Some(format!("{}:{}", unsafe { libc::geteuid() }, unsafe {
-        libc::getegid()
-    }))
-}
-
-#[cfg(not(unix))]
-fn host_user() -> Option<String> {
-    None
-}
-
-/// A path as `docker run --volume` wants to see it. Shared with the emulator,
-/// which hands the container a binary to load the same way.
-pub fn docker_volume_source(path: &Path) -> String {
-    strip_windows_verbatim_prefix(&path.display().to_string())
-}
-
-fn strip_windows_verbatim_prefix(path: &str) -> String {
-    if let Some(stripped) = path.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{stripped}");
-    }
-    path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,66 +289,6 @@ mod tests {
             &config.build.working_directory,
             &["all".to_string()],
         )
-    }
-
-    #[test]
-    fn a_stopped_daemon_is_explained_in_dockers_own_words() {
-        let message = refusal_message(
-            "failed to connect to the docker API at unix:///home/me/.docker/desktop/docker.sock; \
-             check if the path is correct and if the daemon is running\n",
-        );
-
-        assert!(message.contains("daemon is not answering"), "{message}");
-        assert!(message.contains("docker.sock"), "{message}");
-        assert!(message.contains("systemctl start docker"), "{message}");
-    }
-
-    #[test]
-    fn a_socket_this_user_cannot_open_suggests_the_group_instead() {
-        let message = refusal_message(
-            "ERROR: permission denied while trying to connect to the Docker daemon socket\n",
-        );
-
-        assert!(message.contains("cannot reach its daemon"), "{message}");
-        assert!(message.contains("usermod -aG docker"), "{message}");
-        assert!(!message.starts_with("ERROR:"), "{message}");
-    }
-
-    #[test]
-    fn dockers_noise_around_the_complaint_is_dropped() {
-        let message = refusal_message(
-            "Client:\n Version: 27.0.3\n\nServer:\nERROR: Cannot connect to the Docker daemon.\nerrors pretty printing info\n",
-        );
-
-        assert!(
-            message.contains("Cannot connect to the Docker daemon."),
-            "{message}"
-        );
-        assert!(!message.contains("pretty printing"), "{message}");
-    }
-
-    #[test]
-    fn strips_windows_verbatim_drive_prefix() {
-        assert_eq!(
-            strip_windows_verbatim_prefix(r"\\?\C:\Users\savcu\hello"),
-            r"C:\Users\savcu\hello"
-        );
-    }
-
-    #[test]
-    fn strips_windows_verbatim_unc_prefix() {
-        assert_eq!(
-            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\hello"),
-            r"\\server\share\hello"
-        );
-    }
-
-    #[test]
-    fn leaves_standard_path_unchanged() {
-        assert_eq!(
-            docker_volume_source(Path::new(r"C:\Users\savcu\hello")),
-            r"C:\Users\savcu\hello"
-        );
     }
 
     #[test]

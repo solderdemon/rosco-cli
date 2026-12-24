@@ -1,8 +1,5 @@
-//! `rosco config`: settings you save once instead of passing them every run.
-//!
-//! The per-user file holds what belongs to this workstation and applies to
-//! every project; `rosco.toml` holds what belongs to the application and wins
-//! where they overlap. Command-line flags still beat both.
+//! `rosco config`: reads and writes the settings files. The project's
+//! `rosco.toml` wins over the user's file, and flags win over both.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -55,12 +52,9 @@ pub fn run(project_root: Option<&Path>, command: ConfigCommand) -> Result<()> {
     }
 }
 
-/// Records answers given somewhere other than `rosco config`, and says where
-/// they went.
-///
-/// They belong to this workstation, so the user's file is where they go -
-/// unless this project pins one of the same settings, where a global value
-/// would be written and then never read.
+/// Saves answers given outside `rosco config`, and returns where. They go to
+/// the user's file, unless this project sets one of them itself and would hide
+/// it.
 pub fn remember(project_root: Option<&Path>, settings: &[(&str, String)]) -> Result<PathBuf> {
     let keys: Vec<&str> = settings.iter().map(|(key, _)| *key).collect();
     let path = match project_root.map(|root| root.join(CONFIG_FILE)) {
@@ -73,7 +67,6 @@ pub fn remember(project_root: Option<&Path>, settings: &[(&str, String)]) -> Res
     Ok(path)
 }
 
-/// Whether a settings file gives any of these keys a value of its own.
 fn pins(path: &Path, keys: &[&str]) -> bool {
     let Ok(document) = read_document(path) else {
         return false;
@@ -152,7 +145,7 @@ fn list(project_root: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// Prints strings unquoted so the value can be used in a script.
+/// Strings are unquoted, for use in scripts.
 fn get(project_root: Option<&Path>, key: &str) -> Result<()> {
     let layers = layers(project_root)?;
     let value = layers.config()?.to_value()?;
@@ -163,7 +156,7 @@ fn get(project_root: Option<&Path>, key: &str) -> Result<()> {
     Ok(())
 }
 
-/// Writes `key = value`, leaving the rest of the file, comments included, alone.
+/// Leaves the rest of the file alone, comments included.
 fn set(path: &Path, key: &str, raw: &str) -> Result<String> {
     check_key(key)?;
     let mut document = read_document(path)?;
@@ -240,7 +233,6 @@ fn edit(scope: Scope, project_root: Option<&Path>) -> Result<()> {
         bail!("{} exited with {status}", editor.to_string_lossy());
     }
 
-    // Finding out now beats finding out in the middle of a build.
     let source =
         fs::read_to_string(&path).with_context(|| format!("could not read {}", path.display()))?;
     toml::from_str::<Config>(&source).with_context(|| format!("invalid {}", path.display()))?;
@@ -260,9 +252,8 @@ fn split_key(key: &str) -> (Vec<&str>, &str) {
     (parts, leaf)
 }
 
-/// `38400` is an integer and `COM3` is a string, but only the schema knows
-/// which one a given setting wants, so offer both and let it choose. A setting
-/// that is a list takes `gpio,video` as well as TOML's `["gpio", "video"]`.
+/// Only the schema knows whether `38400` or `COM3` should be a number or a
+/// string, so it gets to choose. A list can also be written as `gpio,video`.
 fn candidates(raw: &str) -> Vec<toml_edit::Value> {
     let mut candidates = Vec::new();
     if let Ok(parsed) = raw.trim().parse::<toml_edit::Value>() {
@@ -283,8 +274,7 @@ fn insert(document: &mut DocumentMut, key: &str, value: toml_edit::Value) -> Res
     for (depth, parent) in parents.iter().enumerate() {
         let entry = table.entry(parent).or_insert_with(|| {
             let mut created = Table::new();
-            // A section that only holds other sections needs no header of its
-            // own; one that holds the value we are writing does.
+            // A section that only holds other sections needs no header.
             created.set_implicit(depth + 1 < parents.len());
             Item::Table(created)
         });
@@ -296,7 +286,6 @@ fn insert(document: &mut DocumentMut, key: &str, value: toml_edit::Value) -> Res
     Ok(())
 }
 
-/// Drops sections left empty by `unset` so files do not collect husks.
 fn prune(table: &mut Table) {
     let empty: Vec<String> = table
         .iter_mut()
