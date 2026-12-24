@@ -1,0 +1,6 @@
+[project]
+board = "rosco_m68k"
+libc = "newlib"
+
+[emulator]
+cards = ["gpio", "video", "ps2"]
