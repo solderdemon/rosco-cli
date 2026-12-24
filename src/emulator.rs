@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
-use crate::config::{Board, Config, EmulatorSource};
+use crate::config::{Board, Card, Config, EmulatorSource};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// A container has an image to unpack and a runtime to start before the
@@ -36,6 +36,10 @@ pub struct EmulatorOptions {
     pub rom_path: Option<PathBuf>,
     /// Image to attach as the SPI SD card.
     pub sd_card: Option<PathBuf>,
+    /// Expansion cards on the busboard, in slot order.
+    pub cards: Vec<Card>,
+    /// Whether the emulator passes on what the cards do, for the panel.
+    pub bridge: bool,
     /// Extra arguments passed straight through.
     pub extra_args: Vec<String>,
 }
@@ -110,6 +114,8 @@ pub fn board_family(board: Board) -> Family {
 pub struct EmulatorSession {
     child: Child,
     console: TcpStream,
+    /// What the cards do, when that was asked for.
+    bridge: Option<TcpStream>,
     /// Directory on this computer that goes away with the session.
     scratch: Option<PathBuf>,
     /// Container to stop, when the emulator is running in one.
@@ -121,6 +127,12 @@ impl EmulatorSession {
         self.console
             .try_clone()
             .context("could not clone the emulator console connection")
+    }
+
+    /// The connection the cards' output arrives over. There is one reader for
+    /// it, so it can be taken once.
+    pub fn take_bridge(&mut self) -> Option<TcpStream> {
+        self.bridge.take()
     }
 }
 
@@ -150,6 +162,7 @@ pub fn start(options: &EmulatorOptions) -> Result<EmulatorSession> {
 /// Runs a build of the emulator on this computer.
 fn start_here(options: &EmulatorOptions, program: &Path) -> Result<EmulatorSession> {
     let console = Console::listen(Ipv4Addr::LOCALHOST)?;
+    let bridge = listen_for_bridge(options, Ipv4Addr::LOCALHOST)?;
 
     // MAME writes cfg, nvram, snapshots and CHD diffs relative to the working
     // directory, which here is the user's project. Send all of that to a
@@ -170,6 +183,13 @@ fn start_here(options: &EmulatorOptions, program: &Path) -> Result<EmulatorSessi
         .or_else(|| options.rom_path.clone())
         .or_else(|| default_rom_path(program));
 
+    let script = match &bridge {
+        Some(bridge) => {
+            Some(bridge_script(&scratch, &format!("127.0.0.1:{}", bridge.port))?.into_os_string())
+        }
+        None => None,
+    };
+
     let layout = Layout {
         // Image paths have to be absolute for the same reason as the ROMs.
         program_binary: options.program_binary.as_deref().map(absolute_arg),
@@ -177,6 +197,7 @@ fn start_here(options: &EmulatorOptions, program: &Path) -> Result<EmulatorSessi
         rom_path: rom_path.as_deref().map(absolute_arg),
         directories: scratch.clone().into_os_string(),
         console: format!("127.0.0.1:{}", console.port),
+        script,
     };
 
     let mut command = Command::new(program);
@@ -200,6 +221,7 @@ fn start_here(options: &EmulatorOptions, program: &Path) -> Result<EmulatorSessi
     attach(
         child,
         console,
+        bridge,
         CONNECT_TIMEOUT,
         Some(scratch),
         None,
@@ -222,10 +244,24 @@ fn start_in_docker(
     // is not one it can reach. It is bound on every interface instead, and
     // the container dials back through the address Docker keeps for the host.
     let console = Console::listen(Ipv4Addr::UNSPECIFIED)?;
+    let bridge = listen_for_bridge(options, Ipv4Addr::UNSPECIFIED)?;
     let container = format!("{CONTAINER_PREFIX}{}-{}", std::process::id(), console.port);
 
     let mut mounts: Vec<OsString> = Vec::new();
-    let layout = container_layout(options, console.port, &mut mounts)?;
+    let mut layout = container_layout(options, console.port, &mut mounts)?;
+    let scratch = match &bridge {
+        Some(bridge) => {
+            let scratch = scratch_directory(console.port);
+            std::fs::create_dir_all(&scratch)
+                .with_context(|| format!("could not create {}", scratch.display()))?;
+            let address = format!("{DOCKER_HOST_ALIAS}:{}", bridge.port);
+            let script = bridge_script(&scratch, &address)?;
+            mount_file(&mut mounts, &script, CONTAINER_BRIDGE);
+            layout.script = Some(CONTAINER_BRIDGE.into());
+            Some(scratch)
+        }
+        None => None,
+    };
 
     let mut command = Command::new("docker");
     command.args(["run", "--rm", "--name", &container]);
@@ -248,8 +284,9 @@ fn start_in_docker(
     attach(
         child,
         console,
+        bridge,
         DOCKER_CONNECT_TIMEOUT,
-        None,
+        scratch,
         Some(container),
         options.firmware.is_some(),
     )
@@ -297,6 +334,7 @@ fn container_layout(
         // is gone the moment the session ends.
         directories: OsString::from("/tmp"),
         console: format!("{DOCKER_HOST_ALIAS}:{port}"),
+        script: None,
     })
 }
 
@@ -340,6 +378,19 @@ fn arguments(options: &EmulatorOptions, layout: &Layout) -> Vec<OsString> {
             arguments.push(value.clone());
         }
     }
+    if let Some(script) = &layout.script {
+        arguments.extend([
+            "-autoboot_delay".into(),
+            "0".into(),
+            "-autoboot_script".into(),
+            script.clone(),
+        ]);
+    }
+    // The host board itself is in the first slot.
+    for (slot, card) in (2..).zip(&options.cards) {
+        arguments.push(format!("-bus{slot}").into());
+        arguments.push(card.to_string().into());
+    }
     arguments.extend(options.extra_args.iter().map(OsString::from));
     arguments
 }
@@ -352,6 +403,8 @@ struct Layout {
     rom_path: Option<OsString>,
     directories: OsString,
     console: String,
+    /// The script that passes on what the cards do.
+    script: Option<OsString>,
 }
 
 /// Where the container's emulator finds what it was handed. `/work` is the
@@ -359,6 +412,7 @@ struct Layout {
 const CONTAINER_PROGRAM: &str = "/work/program";
 const CONTAINER_SD_CARD: &str = "/work/sd";
 const CONTAINER_ROMS: &str = "/work/roms";
+const CONTAINER_BRIDGE: &str = "/work/panel.lua";
 const IMAGE_ROMS: &str = "/opt/rosco/roms";
 /// The host, as a container started by Docker can reach it.
 const DOCKER_HOST_ALIAS: &str = "host.docker.internal";
@@ -417,6 +471,20 @@ fn mount_file(mounts: &mut Vec<OsString>, path: &Path, target: &str) {
         "{}:{target}:ro",
         crate::build::docker_volume_source(&absolute(path))
     )));
+}
+
+/// Opens the port the cards' output comes back over, when it is wanted.
+fn listen_for_bridge(options: &EmulatorOptions, address: Ipv4Addr) -> Result<Option<Console>> {
+    options.bridge.then(|| Console::listen(address)).transpose()
+}
+
+/// Writes out the script that connects the cards to the panel, with the
+/// address it is to connect to filled in.
+fn bridge_script(scratch: &Path, address: &str) -> Result<PathBuf> {
+    let path = scratch.join("panel.lua");
+    let script = include_str!("../panel/bridge.lua").replace("@ADDRESS@", address);
+    std::fs::write(&path, script).with_context(|| format!("could not write {}", path.display()))?;
+    Ok(path)
 }
 
 /// Lays out a ROM set the emulator will accept: a directory named after the
@@ -533,6 +601,7 @@ fn quiet(command: &mut Command) {
 fn attach(
     mut child: Child,
     console: Console,
+    bridge: Option<Console>,
     timeout: Duration,
     scratch: Option<PathBuf>,
     container: Option<String>,
@@ -542,8 +611,16 @@ fn attach(
         relay_diagnostics(stderr, own_firmware);
     }
 
-    let stream = match accept_console(&console.listener, &mut child, timeout) {
-        Ok(stream) => stream,
+    let connected = accept_console(&console.listener, &mut child, timeout).and_then(|console| {
+        // The script starts after the console is there.
+        let bridge = match &bridge {
+            Some(bridge) => Some(accept_console(&bridge.listener, &mut child, timeout)?),
+            None => None,
+        };
+        Ok((console, bridge))
+    });
+    let (stream, bridge) = match connected {
+        Ok(connected) => connected,
         Err(error) => {
             if let Some(container) = &container {
                 remove_container(container);
@@ -560,6 +637,7 @@ fn attach(
     Ok(EmulatorSession {
         child,
         console: stream,
+        bridge,
         scratch,
         container,
     })
@@ -857,6 +935,8 @@ mod tests {
             firmware: None,
             rom_path: None,
             sd_card: None,
+            cards: Vec::new(),
+            bridge: false,
             extra_args: Vec::new(),
         }
     }
@@ -869,6 +949,30 @@ mod tests {
     }
 
     #[test]
+    fn cards_go_into_the_slots_after_the_host_board() {
+        let mut options = options("rosco_m68k_010");
+        options.cards = vec![Card::Video, Card::Gpio];
+        let arguments = arguments(
+            &options,
+            &Layout {
+                program_binary: None,
+                sd_card: None,
+                rom_path: None,
+                directories: "/tmp".into(),
+                console: "127.0.0.1:4321".into(),
+                script: Some("/tmp/panel.lua".into()),
+            },
+        );
+        assert_eq!(value_after(&arguments, "-bus2").as_deref(), Some("video"));
+        assert_eq!(value_after(&arguments, "-bus3").as_deref(), Some("gpio"));
+        assert_eq!(value_after(&arguments, "-bus4"), None);
+        assert_eq!(
+            value_after(&arguments, "-autoboot_script").as_deref(),
+            Some("/tmp/panel.lua")
+        );
+    }
+
+    #[test]
     fn the_console_is_where_the_emulator_is_told_to_dial() {
         let arguments = arguments(
             &options("rosco_6502"),
@@ -878,6 +982,7 @@ mod tests {
                 rom_path: None,
                 directories: "/tmp".into(),
                 console: "127.0.0.1:4321".into(),
+                script: None,
             },
         );
 

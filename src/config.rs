@@ -246,6 +246,8 @@ pub struct EmulatorConfig {
     /// Image to attach as the SPI SD card.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sd_card: Option<PathBuf>,
+    /// Expansion cards on the busboard, in slot order.
+    pub cards: Vec<Card>,
     /// Extra arguments passed straight to the emulator.
     pub args: Vec<String>,
     /// The image used when `source` is `docker`.
@@ -260,9 +262,36 @@ impl Default for EmulatorConfig {
             machine: "rosco_m68k_010".into(),
             rom_path: None,
             sd_card: None,
+            cards: Vec::new(),
             args: Vec::new(),
             docker: EmulatorDockerConfig::default(),
         }
+    }
+}
+
+/// An expansion card the emulator can put on the busboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Card {
+    /// 32 GPIO pins.
+    Gpio,
+    /// VGA picture.
+    Video,
+    /// YM2149 sound.
+    Ym2149,
+    /// More memory.
+    Ram,
+}
+
+impl fmt::Display for Card {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // What the emulator calls it, too.
+        f.write_str(match self {
+            Self::Gpio => "gpio",
+            Self::Video => "video",
+            Self::Ym2149 => "ym2149",
+            Self::Ram => "ram",
+        })
     }
 }
 

@@ -11,12 +11,15 @@ use crate::cli::{
     Cli, EmulatorArgs, InitArgs, ProjectLanguage, RoscoCommand, SerialArgs, ToolchainArgs,
     WatchArgs,
 };
-use crate::config::{self, Board, Config, Libc, ProjectKind, Target, Toolchain, resolve_from};
+use crate::config::{
+    self, Board, Card, Config, Libc, ProjectKind, Target, Toolchain, resolve_from,
+};
 use crate::emulator::{self, EmulatorOptions, Firmware};
 use crate::ihex::{self, HexOptions};
 use crate::init::{self, EmulatorSetup, ProjectPlan};
 use crate::install;
 use crate::kermit::KermitOptions;
+use crate::panel::{About, Panel};
 use crate::prompt::{self, Choice};
 use crate::serial::{self, ConsoleKind};
 use crate::settings;
@@ -75,7 +78,8 @@ pub fn run(cli: Cli) -> Result<()> {
                     args.emulator.emulator_path.as_deref(),
                 )?;
                 let options = emulator_options(&config, &args.emulator, Some(&file), runner)?;
-                attach_emulator(&options, &watch(&args.watch))?;
+                let panel = panel(&config, &args.emulator, &project_root, &options)?;
+                attach_emulator(&options, &watch(&args.watch), panel)?;
             } else {
                 if args.watch.is_set() {
                     bail!(
@@ -101,7 +105,8 @@ pub fn run(cli: Cli) -> Result<()> {
                 )?;
                 let options =
                     emulator_options(&config, &args.emulator, firmware.as_deref(), runner)?;
-                attach_emulator(&options, &watch(&args.watch))?;
+                let panel = panel(&config, &args.emulator, &project_root, &options)?;
+                attach_emulator(&options, &watch(&args.watch), panel)?;
             } else {
                 let (port_name, baud) = serial_settings(&config, &args.serial)?;
                 let port = open_configured_port(&config, &port_name, baud)?;
@@ -135,7 +140,8 @@ pub fn run(cli: Cli) -> Result<()> {
                     &options.machine,
                     emulator::board_family(config.project.board),
                 )?;
-                attach_emulator(&options, &watch(&args.watch))?;
+                let panel = panel(&config, &args.emulator, &project_root, &options)?;
+                attach_emulator(&options, &watch(&args.watch), panel)?;
             } else {
                 let (port_name, baud) = serial_settings(&config, &args.serial)?;
                 let mut port = open_configured_port(&config, &port_name, baud)?;
@@ -154,7 +160,7 @@ pub fn run(cli: Cli) -> Result<()> {
 fn use_emulator(config: &Config, args: &EmulatorArgs) -> Result<bool> {
     let emulator = if args.hardware {
         false
-    } else if args.emulator {
+    } else if args.emulator || args.ui {
         true
     } else {
         config.defaults.target == Target::Emulator
@@ -175,6 +181,7 @@ fn use_emulator(config: &Config, args: &EmulatorArgs) -> Result<bool> {
             ("--machine", args.machine.is_some()),
             ("--rom-path", args.rom_path.is_some()),
             ("--sd-card", args.sd_card.is_some()),
+            ("--card", !args.cards.is_empty()),
         ] {
             if given {
                 bail!(
@@ -222,15 +229,81 @@ fn emulator_options(
             .sd_card
             .clone()
             .or_else(|| config.emulator.sd_card.clone()),
+        cards: cards(config, args)?,
+        bridge: args.ui,
         extra_args: config.emulator.args.clone(),
     })
+}
+
+/// The busboard has four slots besides the one the host board is in.
+const CARD_SLOTS: usize = 4;
+
+/// What the panel is there to show, so what it gets when nothing says which
+/// cards the program is for.
+const PANEL_CARDS: &[Card] = &[Card::Gpio, Card::Video, Card::Ym2149];
+
+fn cards(config: &Config, args: &EmulatorArgs) -> Result<Vec<Card>> {
+    let cards = if !args.cards.is_empty() {
+        args.cards.clone()
+    } else if config.emulator.cards.is_empty() && args.ui {
+        PANEL_CARDS.to_vec()
+    } else {
+        config.emulator.cards.clone()
+    };
+    if cards.len() > CARD_SLOTS {
+        bail!(
+            "{} expansion cards were asked for, but the busboard has room for {CARD_SLOTS}",
+            cards.len()
+        );
+    }
+    Ok(cards)
+}
+
+/// Starts the panel when this run was asked for one.
+fn panel(
+    config: &Config,
+    args: &EmulatorArgs,
+    project_root: &Path,
+    options: &EmulatorOptions,
+) -> Result<Option<Panel>> {
+    if !args.ui {
+        return Ok(None);
+    }
+    let cards: Vec<String> = options.cards.iter().map(Card::to_string).collect();
+    if args.cards.is_empty() && config.emulator.cards.is_empty() {
+        eprintln!(
+            "Plugged in {}; set emulator.cards or pass --card for others",
+            cards.join(", ")
+        );
+    }
+    let project = project_root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let panel = Panel::serve(
+        &About {
+            project,
+            machine: options.machine.clone(),
+            cards,
+        },
+        args.ui_port,
+    )?;
+    eprintln!("Panel: {}", panel.url());
+    if !args.no_open {
+        panel.open_in_browser();
+    }
+    Ok(Some(panel))
 }
 
 fn watch(args: &WatchArgs) -> serial::Watch {
     serial::Watch::new(args.expect.clone(), args.fail_on.clone(), args.timeout)
 }
 
-fn attach_emulator(options: &EmulatorOptions, watch: &serial::Watch) -> Result<()> {
+fn attach_emulator(
+    options: &EmulatorOptions,
+    watch: &serial::Watch,
+    panel: Option<Panel>,
+) -> Result<()> {
     if let Some(firmware) = &options.firmware {
         eprintln!(
             "Starting {} on {}",
@@ -243,7 +316,13 @@ fn attach_emulator(options: &EmulatorOptions, watch: &serial::Watch) -> Result<(
         eprintln!("Starting {}", options.machine);
     }
 
-    let session = emulator::start(options)?;
+    let mut session = emulator::start(options).map_err(|error| {
+        if options.cards.is_empty() {
+            error
+        } else {
+            error.context("expansion cards need rosco-emulator 1.2.0 or newer")
+        }
+    })?;
     let stream = session.console()?;
     // Time reads out so Ctrl-] is noticed promptly.
     stream
@@ -251,12 +330,15 @@ fn attach_emulator(options: &EmulatorOptions, watch: &serial::Watch) -> Result<(
         .context("could not set a read timeout on the emulator console")?;
     let writer = session.console()?;
 
-    serial::console(
-        Box::new(stream),
-        Box::new(writer),
-        ConsoleKind::Emulator,
-        watch,
-    )
+    let reader: Box<dyn std::io::Read + Send> = match (&panel, session.take_bridge()) {
+        (Some(panel), Some(bridge)) => {
+            panel.attach(session.console()?, bridge)?;
+            Box::new(panel.tee(stream))
+        }
+        _ => Box::new(stream),
+    };
+
+    serial::console(reader, Box::new(writer), ConsoleKind::Emulator, watch)
 }
 
 /// The firmware a project has already built, for the commands that do not

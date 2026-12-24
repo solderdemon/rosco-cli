@@ -7,6 +7,7 @@ pub mod ihex;
 pub mod init;
 pub mod install;
 pub mod kermit;
+pub mod panel;
 pub mod prompt;
 pub mod serial;
 pub mod settings;

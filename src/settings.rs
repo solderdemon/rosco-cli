@@ -261,7 +261,8 @@ fn split_key(key: &str) -> (Vec<&str>, &str) {
 }
 
 /// `38400` is an integer and `COM3` is a string, but only the schema knows
-/// which one a given setting wants, so offer both and let it choose.
+/// which one a given setting wants, so offer both and let it choose. A setting
+/// that is a list takes `gpio,video` as well as TOML's `["gpio", "video"]`.
 fn candidates(raw: &str) -> Vec<toml_edit::Value> {
     let mut candidates = Vec::new();
     if let Ok(parsed) = raw.trim().parse::<toml_edit::Value>() {
@@ -271,6 +272,8 @@ fn candidates(raw: &str) -> Vec<toml_edit::Value> {
     if candidates.first().map(ToString::to_string) != Some(literal.to_string()) {
         candidates.push(literal);
     }
+    let list: toml_edit::Array = raw.split(',').map(str::trim).collect();
+    candidates.push(toml_edit::Value::from(list).decorated(" ", ""));
     candidates
 }
 
@@ -381,6 +384,24 @@ mod tests {
             fs::write(&path, contents).unwrap();
         }
         (dir, path)
+    }
+
+    #[test]
+    fn a_list_can_be_written_without_brackets() {
+        let (_dir, path) = file("");
+        set(&path, "emulator.cards", "gpio, video").unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains(r#"cards = ["gpio", "video"]"#)
+        );
+        set(&path, "emulator.cards", "ram").unwrap();
+        assert!(set(&path, "emulator.cards", "toaster").is_err());
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains(r#"cards = ["ram"]"#)
+        );
     }
 
     #[test]

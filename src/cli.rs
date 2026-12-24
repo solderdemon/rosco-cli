@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
-use crate::config::{Board, Libc, ProjectKind, Target};
+use crate::config::{Board, Card, Libc, ProjectKind, Target};
 
 /// Build, upload, and monitor programs for rosco_m68k and rosco_6502.
 #[derive(Debug, Parser)]
@@ -288,6 +288,24 @@ pub struct EmulatorArgs {
     /// Image to attach as the emulated SPI SD card.
     #[arg(long, value_name = "IMAGE")]
     pub sd_card: Option<PathBuf>,
+
+    /// Expansion card to plug in, up to four; repeat it or separate them with
+    /// commas. Replaces emulator.cards.
+    #[arg(long = "card", value_name = "CARD", value_delimiter = ',')]
+    pub cards: Vec<Card>,
+
+    /// Show the cards at work in the browser: the picture, the sound, and the
+    /// GPIO pins. Implies --emulator.
+    #[arg(long, conflicts_with = "hardware")]
+    pub ui: bool,
+
+    /// Port to serve the panel on, instead of 6800 or any free one.
+    #[arg(long, value_name = "PORT", requires = "ui")]
+    pub ui_port: Option<u16>,
+
+    /// Print the panel's address without opening a browser.
+    #[arg(long, requires = "ui")]
+    pub no_open: bool,
 }
 
 #[derive(Clone, Debug, Default, Args)]

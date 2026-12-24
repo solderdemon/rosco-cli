@@ -92,6 +92,9 @@
 # Firmware ROM sets. Defaults to roms/ next to the emulator binary.
 # rom_path = "/home/you/rosco-emulator/roms"
 # sd_card = "sdcard.img"
+# Expansion cards on the busboard, up to four of gpio, video, ym2149 and ram.
+# Without this only `--ui` plugs any in: gpio, video and ym2149.
+# cards = ["gpio", "video"]
 # args = ["-nothrottle"]
 
 # [emulator.docker]

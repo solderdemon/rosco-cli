@@ -515,12 +515,52 @@ The console is a real bidirectional session, exactly like the UART one: the
 emulator connects its emulated UART back to a local socket that the CLI listens
 on, so nothing the firmware prints during boot is missed.
 
-The emulator always runs headless, with the console as its only interface; it
-does not need a display to be present at all. For the emulator's own UI and
-debugger, run its binary directly.
+The emulator always runs headless and does not need a display to be present at
+all. The console is its interface, and with `--ui` the [panel](#seeing-and-hearing-the-expansion-cards)
+as well. For the emulator's own UI and debugger, run its binary directly.
 
 Other options: `--sd-card IMAGE` attaches an SD card and `--rom-path DIR` points
 at a different firmware set.
+
+### Seeing and hearing the expansion cards
+
+`--ui` opens a page in the browser that shows what the program does with the
+SolderDemon expansion cards:
+
+```sh
+rosco run --ui
+```
+
+- **Monitor** is the picture from the video card.
+- **Sound** plays the YM2149 card and draws its channels A, B and C. Browsers
+  keep a page silent until you click it, so turn the sound on once.
+- **GPIO** shows the level of all 32 pins and which ports are outputs. Click a
+  pin to connect an LED, a push button or a switch to it. The page remembers
+  what is connected for each project.
+- **Console** is the same session as the one in the terminal.
+
+Leave the page open: the next `rosco run --ui` appears in it. If it is hidden
+behind other windows or tabs and its sound is off, a new page opens in front
+instead, and the old one closes where the browser allows that. `--ui` implies
+`--emulator`, and `--no-open` prints the address without opening a browser. The
+page is served on `127.0.0.1` only, on port 6800 or any free one if that is
+taken; `--ui-port` picks another.
+
+The panel plugs in the `gpio`, `video` and `ym2149` cards unless the project says
+what it is for. There is also `ram`, and room for four cards. Cards work without
+the panel too:
+
+```sh
+rosco run --ui --card gpio,video           # for this run
+rosco config set --local emulator.cards gpio,video
+```
+
+A program that uses a card which is not plugged in fails the way it would on a
+real board, usually with a bus error.
+
+Pins are read once per picture, 60 times a second, so a faster signal, such as
+an LED dimmed with PWM, looks like flicker. Cards need rosco-emulator 1.2.0 or
+newer.
 
 ### Checking a program from a script or CI
 

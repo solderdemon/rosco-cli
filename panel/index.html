@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rosco panel</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/xterm.css">
+<link rel="stylesheet" href="/panel.css">
+</head>
+<body>
+<header>
+  <h1 id="project">rosco</h1>
+  <span id="machine" class="muted"></span>
+  <span id="status" class="status" role="status" data-state="waiting">Connecting</span>
+</header>
+
+<main>
+  <section id="monitor" aria-labelledby="monitor-title">
+    <div class="bar">
+      <h2 id="monitor-title">Monitor</h2>
+      <span id="mode" class="muted"></span>
+      <button type="button" id="save">Save picture</button>
+      <button type="button" id="fullscreen">Full screen</button>
+    </div>
+    <div class="screen" id="screen">
+      <canvas id="picture" width="640" height="480" aria-label="Picture from the video card"></canvas>
+      <p id="no-picture">Waiting for the machine to start</p>
+    </div>
+  </section>
+
+  <section id="gpio" aria-labelledby="gpio-title">
+    <div class="bar">
+      <h2 id="gpio-title">GPIO</h2>
+      <span class="muted" id="gpio-hint">Click a pin to connect something to it</span>
+      <button type="button" id="clear" hidden>Disconnect all</button>
+    </div>
+    <div id="headers"></div>
+  </section>
+
+  <section id="console" aria-labelledby="console-title">
+    <div class="bar"><h2 id="console-title">Console</h2></div>
+    <div id="terminal"></div>
+  </section>
+
+  <section id="sound" aria-labelledby="sound-title">
+    <div class="bar">
+      <h2 id="sound-title">Sound</h2>
+      <button type="button" id="listen" aria-pressed="false">Turn sound on</button>
+      <label class="volume">Volume <input type="range" id="volume" min="0" max="100" value="70"></label>
+    </div>
+    <div class="scope">
+      <canvas id="scope" aria-label="Waveforms of sound channels A, B and C"></canvas>
+      <p id="no-sound" hidden></p>
+    </div>
+  </section>
+</main>
+
+<div id="menu" role="menu" popover></div>
+
+<script src="/xterm.js"></script>
+<script src="/addon-fit.js"></script>
+<script src="/panel.js"></script>
+</body>
+</html>

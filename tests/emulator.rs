@@ -3,10 +3,11 @@
 //! These only run when ROSCO_EMULATOR points at the emulator binary, so a
 //! checkout without one still passes `cargo test`.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use rosco_cli::config::Card;
 use rosco_cli::emulator::{self, EmulatorOptions, Runner};
 use rosco_cli::ihex::{self, HexOptions};
 
@@ -23,6 +24,8 @@ fn options(program: PathBuf, machine: &str) -> EmulatorOptions {
         firmware: None,
         rom_path: None,
         sd_card: None,
+        cards: Vec::new(),
+        bridge: false,
         extra_args: Vec::new(),
     }
 }
@@ -80,6 +83,63 @@ fn reports_a_machine_that_does_not_exist() {
         error.to_string().contains("exited before connecting"),
         "unexpected error: {error:#}"
     );
+}
+
+/// What the panel lives on: the script in the emulator connects back and
+/// reports the machine, the picture and the pins, and a pin pulled low from
+/// here comes back low. Needs an emulator with the expansion cards.
+#[test]
+fn the_bridge_reports_the_cards_and_takes_pin_commands() {
+    let Some(program) = emulator_under_test() else {
+        eprintln!("ROSCO_EMULATOR not set; skipping");
+        return;
+    };
+
+    let mut options = options(program, "rosco_m68k_010");
+    options.cards = vec![Card::Gpio, Card::Video, Card::Ym2149];
+    options.bridge = true;
+    let mut session = emulator::start(&options).expect("the emulator runs");
+    let mut bridge = session.take_bridge().expect("the bridge is connected");
+    bridge
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    // Nobody reads the console here, and it must not fill up.
+    let mut console = session.console().unwrap();
+    std::thread::spawn(move || std::io::copy(&mut console, &mut std::io::sink()));
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut kinds = std::collections::BTreeSet::new();
+    let (mut pressed, mut low, mut released) = (false, false, false);
+    while Instant::now() < deadline && !(released && kinds.len() == 6) {
+        let mut header = [0_u8; 5];
+        bridge.read_exact(&mut header).expect("the bridge is open");
+        let length = u32::from_le_bytes(header[1..].try_into().unwrap()) as usize;
+        let mut payload = vec![0; length];
+        bridge.read_exact(&mut payload).expect("a whole message");
+        kinds.insert(header[0]);
+
+        match header[0] {
+            b'V' => assert_eq!(length, 4 + 640 * 480 * 4),
+            b'G' => {
+                assert_eq!(length, 36);
+                if !pressed {
+                    assert_eq!(payload[3], b'1', "pins are pulled up");
+                    pressed = true;
+                    bridge.write_all(b"P3 1\n").unwrap();
+                } else if !low {
+                    assert_eq!(&payload[..5], b"11101");
+                    low = true;
+                    bridge.write_all(b"P3 0\n").unwrap();
+                } else {
+                    assert_eq!(&payload[..5], b"11111");
+                    released = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(released, "the pin never came back up");
+    assert_eq!(kinds.into_iter().collect::<Vec<_>>(), b"AGHSTV");
 }
 
 /// The route a program takes to a board over the UART: `L` at the monitor
