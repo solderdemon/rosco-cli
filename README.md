@@ -133,25 +133,23 @@ cd hello
 rosco build
 ```
 
-For rosco_m68k, the first build also builds the bundled libraries; later builds
-reuse `libs/build`. For rosco_6502, the project is a Makefile, two sources and
-the linker configuration, and there is nothing to build first.
+There is nothing to build first, except in rosco_m68k assembly projects and C
+projects with the [bundled libraries](#the-bundled-libraries): their first build
+also builds `libs/`, and later ones reuse `libs/build`.
 
-### Newlib
+### C on the rosco_m68k
 
-A rosco_m68k C program links against the small libraries in `libs/` unless it
-asks for [newlib](https://sourceware.org/newlib/), the complete C library that
-comes with the toolchain:
+A C project is a `main.c`, a Makefile and `rosco.toml`. The startup code and the
+complete C library come with the toolchain, so all of `stdio.h`, `stdlib.h` and
+`math.h` is there. The program starts at `main()`, and goes back to the firmware
+when `main()` returns. Every `.c`, `.cpp`, `.S` and `.asm` file beside `main.c`
+is built too; the compiler options are at the top of the Makefile.
 
-```sh
-rosco init hello --libc newlib
-```
-
-That project is a `main.c`, a Makefile and `rosco.toml`; there is no `libs/` to
-build first. It has the whole of `stdio.h`, `stdlib.h` and `math.h`, starts at
-`main()` rather than `kmain()`, and goes back to the firmware when `main()`
-returns. The cost is size: a one-line program is tens of kilobytes, so it takes
-longer to send over the UART.
+With the [solderdemon_m68k SDK](#where-the-compilers-come-from) on `PATH`, the
+Makefile uses the SDK's build rules. A build on this computer then also writes
+`compile_commands.json`, so an editor with clangd can go to the definition of
+`printf()` or of an SDK call and open its source. If you build in Docker, run
+`make ide` once on this computer, and again after adding a source file.
 
 C++ sources (`.cpp`) build too. What they can use depends on the toolchain:
 
@@ -161,6 +159,19 @@ C++ sources (`.cpp`) build too. What they can use depends on the toolchain:
   hundreds of kilobytes, so prefer `printf`.
 - the older `rosco-m68k-toolchain` has only the compiler: write
   `#include <stdio.h>` rather than `<cstdio>`, and bring your own `new`.
+
+#### The bundled libraries
+
+The complete C library makes even a one-line program tens of kilobytes, which
+takes a while to send over the UART. The small libraries that earlier versions
+of `rosco init` used by default are still there:
+
+```sh
+rosco init hello --libc bundled
+```
+
+They are copied into the project's `libs/`, and the program starts at `kmain()`.
+Projects that already use them keep building as before.
 
 ## Programs and firmware
 
@@ -220,7 +231,7 @@ into the board over the UART.
 
 | | rosco_m68k | rosco_6502 |
 | --- | --- | --- |
-| Toolchain | `m68k-elf-rosco-gcc`, and vasm except for newlib projects without `.asm` sources | the cc65 tools: `ca65`, `ld65`, `cl65` |
+| Toolchain | `m68k-elf-rosco-gcc`, and vasm for assembly, firmware and the bundled libraries | the cc65 tools: `ca65`, `ld65`, `cl65` |
 | Toolchain image | `solderdemon/rosco_m68k:latest` | `solderdemon/rosco_6502:latest` |
 | Installed with | `brew tap rosco-m68k/toolchain` | `apt install cc65`, `brew install cc65` |
 | Upload | Kermit, to the firmware's loader | Intel hex, through the EWozMon monitor |
@@ -289,8 +300,8 @@ brew tap rosco-m68k/toolchain
 brew install rosco-m68k-toolchain@13 vasm-all srecord
 ```
 
-[Newlib projects](#newlib) can use the solderdemon_m68k SDK instead: a stock,
-current GCC with newlib and the C++ standard library. In a checkout of it:
+[C programs](#c-on-the-rosco_m68k) can use the solderdemon_m68k SDK instead: a
+stock, current GCC with the C and C++ standard libraries. In a checkout of it:
 
 ```sh
 toolchain/build-toolchain.sh        # once; installs into ~/opt/solderdemon_m68k
@@ -299,8 +310,8 @@ make install
 ```
 
 Keep that `PATH` line in your shell's profile. The SDK has no vasm, which a
-newlib project needs only if it has `.asm` sources of its own. The bundled
-libraries, assembly projects and firmware always need it.
+C program needs only if it has `.asm` sources of its own. The bundled libraries,
+assembly projects and firmware always need it.
 
 For an existing project, use:
 
@@ -379,7 +390,7 @@ rosco config edit             # open it in $EDITOR
 | Setting | Meaning |
 | --- | --- |
 | `project.board` | `rosco_m68k` or `rosco_6502` |
-| `project.libc` | `bundled`, or `newlib` for the C library in the m68k toolchain |
+| `project.libc` | The C library of a rosco_m68k C program: `newlib`, the complete one, which `rosco init` writes; or `bundled`, the one in `libs/`, which a file that does not say means |
 | `project.type` | `program`, or `firmware` for the ROM the machine starts in |
 | `project.artifact` | Binary the build produces, when it is not `<directory>.bin` |
 | `build.toolchain` | `docker` or `host` |

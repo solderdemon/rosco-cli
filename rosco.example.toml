@@ -25,8 +25,10 @@
 # type = "firmware"
 
 # The C library a rosco_m68k program is linked against: "bundled" is the small
-# set of libraries in libs/, "newlib" the complete one from the toolchain. The
-# two want different Makefiles, so `rosco init --libc newlib` is how to start.
+# set of libraries in libs/, "newlib" the complete one from the toolchain.
+# `rosco init` writes "newlib" into new C projects; a file that says nothing
+# means "bundled". The two want different Makefiles, so changing this line alone
+# does not move a project from one to the other.
 # libc = "bundled"
 
 # software.mk normally produces <directory-name>.bin, and the 6502 templates

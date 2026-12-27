@@ -82,7 +82,7 @@ impl Answers {
         }
     }
 
-    /// Leaves out the C library, which not every project has a choice of.
+    /// Leaves out the C library, which is never asked about.
     fn has_gaps(&self) -> bool {
         self.board.is_none()
             || self.kind.is_none()
@@ -93,13 +93,9 @@ impl Answers {
     }
 
     fn fill_from(&mut self, previous: &ProjectPlan) {
-        let board = *self.board.get_or_insert(previous.board);
-        let kind = *self.kind.get_or_insert(previous.kind);
-        let language = *self.language.get_or_insert(previous.language);
-        // A flag may have changed the board since.
-        if init::offers_libc(board, kind, language) {
-            self.libc.get_or_insert(previous.libc);
-        }
+        self.board.get_or_insert(previous.board);
+        self.kind.get_or_insert(previous.kind);
+        self.language.get_or_insert(previous.language);
         self.toolchain.get_or_insert(previous.toolchain);
         self.target.get_or_insert(previous.target);
         self.emulator
@@ -118,13 +114,6 @@ impl Answers {
         let firmware = self.kind == Some(ProjectKind::Firmware);
         if self.language.is_none() && !firmware {
             self.language = Some(LANGUAGE.ask(last.map(|last| last.language))?);
-        }
-        if self.libc.is_none()
-            && let (Some(board), Some(kind), Some(language)) =
-                (self.board, self.kind, self.language)
-            && init::offers_libc(board, kind, language)
-        {
-            self.libc = Some(LIBC.ask(last.map(|last| last.libc))?);
         }
         if self.toolchain.is_none() {
             self.toolchain = Some(TOOLCHAIN.ask(last.map(|last| last.toolchain))?);
@@ -148,7 +137,9 @@ impl Answers {
                 self.target.unwrap_or_default(),
             ),
         };
-        let libc = self.libc.unwrap_or_default();
+        let libc = self
+            .libc
+            .unwrap_or_else(|| init::default_libc(board, kind, language));
         if libc == Libc::Newlib && !init::offers_libc(board, kind, language) {
             bail!("newlib is for C programs on the rosco_m68k; leave out --libc newlib");
         }
@@ -247,22 +238,6 @@ const LANGUAGE: Question<ProjectLanguage> = Question {
             ProjectLanguage::Asm,
             "Assembly",
             "the machine and nothing between you and it",
-        ),
-    ],
-};
-
-const LIBC: Question<Libc> = Question {
-    text: "C library",
-    answers: &[
-        answer(
-            Libc::Bundled,
-            "Bundled",
-            "the small rosco libraries, copied into libs/",
-        ),
-        answer(
-            Libc::Newlib,
-            "Newlib",
-            "the complete C library; larger programs",
         ),
     ],
 };
@@ -435,6 +410,63 @@ mod tests {
         assert_eq!(TARGET.starting_at(Some(Target::Hardware)), 0);
         // Nothing remembered leaves the first entry selected.
         assert_eq!(TOOLCHAIN.starting_at(None), 0);
+    }
+
+    fn no_answers() -> Answers {
+        Answers {
+            board: None,
+            kind: None,
+            language: None,
+            libc: None,
+            toolchain: None,
+            target: None,
+            emulator: None,
+        }
+    }
+
+    #[test]
+    fn a_c_program_gets_the_full_c_library_unless_told_otherwise() {
+        assert_eq!(no_answers().into_plan().unwrap().libc, Libc::Newlib);
+
+        let bundled = Answers {
+            libc: Some(Libc::Bundled),
+            ..no_answers()
+        };
+        assert_eq!(bundled.into_plan().unwrap().libc, Libc::Bundled);
+    }
+
+    #[test]
+    fn a_project_without_a_choice_of_c_library_is_not_given_one() {
+        for answers in [
+            Answers {
+                board: Some(Board::Rosco6502),
+                ..no_answers()
+            },
+            Answers {
+                language: Some(ProjectLanguage::Asm),
+                ..no_answers()
+            },
+            Answers {
+                kind: Some(ProjectKind::Firmware),
+                ..no_answers()
+            },
+        ] {
+            assert_eq!(answers.into_plan().unwrap().libc, Libc::Bundled);
+        }
+    }
+
+    #[test]
+    fn the_previous_setup_does_not_bring_back_the_bundled_libraries() {
+        let previous = Answers {
+            libc: Some(Libc::Bundled),
+            ..no_answers()
+        }
+        .into_plan()
+        .unwrap();
+
+        let mut answers = no_answers();
+        answers.fill_from(&previous);
+        assert_eq!(answers.into_plan().unwrap().libc, Libc::Newlib);
     }
 
     fn init_args() -> InitArgs {

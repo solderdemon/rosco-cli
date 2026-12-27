@@ -56,8 +56,8 @@ pub struct InitArgs {
     #[arg(short = 'l', long)]
     pub language: Option<ProjectLanguage>,
 
-    /// C library for a rosco_m68k C program: the small bundled one, or the
-    /// complete newlib from the toolchain.
+    /// `bundled` copies the small rosco libraries into a rosco_m68k C project,
+    /// instead of using the toolchain's complete C library.
     #[arg(long, value_name = "LIBC")]
     pub libc: Option<Libc>,
 

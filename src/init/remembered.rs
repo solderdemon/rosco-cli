@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use super::{EmulatorChoice, EmulatorSetup, ProjectPlan};
+use super::{EmulatorChoice, EmulatorSetup, ProjectPlan, default_libc};
 use crate::config::{self, Board, Libc, ProjectKind, ProjectLanguage, Target, Toolchain};
 
 const FILE: &str = "init.toml";
@@ -53,9 +53,10 @@ struct Answers {
     #[serde(default, rename = "type")]
     kind: ProjectKind,
     language: ProjectLanguage,
-    /// Missing from older files.
-    #[serde(default)]
-    libc: Libc,
+    /// Only read, and ignored: 0.6 wrote it whether or not it was chosen, so
+    /// it would keep the old default alive.
+    #[serde(default, rename = "libc", skip_serializing)]
+    _libc: Option<Libc>,
     toolchain: Toolchain,
     target: Target,
     emulator: EmulatorChoice,
@@ -69,7 +70,7 @@ impl From<&ProjectPlan> for Answers {
             board: plan.board,
             kind: plan.kind,
             language: plan.language,
-            libc: plan.libc,
+            _libc: None,
             toolchain: plan.toolchain,
             target: plan.target,
             emulator: plan.emulator.choice(),
@@ -87,7 +88,7 @@ impl From<Answers> for ProjectPlan {
             board: answers.board,
             kind: answers.kind,
             language: answers.language,
-            libc: answers.libc,
+            libc: default_libc(answers.board, answers.kind, answers.language),
             toolchain: answers.toolchain,
             target: answers.target,
             emulator: match (answers.emulator, answers.emulator_program) {
@@ -143,6 +144,29 @@ mod tests {
                 EmulatorSetup::Program("/opt/rosco/rosco".into())
             );
         });
+    }
+
+    #[test]
+    fn answers_from_before_the_full_c_library_was_the_default_still_load() {
+        let _guard = SETTINGS_HOME.lock().unwrap();
+        for libc in ["", "libc = \"bundled\"\n", "libc = \"newlib\"\n"] {
+            with_settings_home(|| {
+                let path = path().unwrap();
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(
+                    &path,
+                    format!(
+                        "[last]\nboard = \"rosco_m68k\"\ntype = \"program\"\nlanguage = \"c\"\n\
+                         {libc}toolchain = \"host\"\ntarget = \"emulator\"\nemulator = \"docker\"\n"
+                    ),
+                )
+                .unwrap();
+
+                let remembered = load().expect("an older file is still an answer");
+                assert_eq!(remembered.toolchain, Toolchain::Host);
+                assert_eq!(remembered.libc, Libc::Newlib);
+            });
+        }
     }
 
     #[test]

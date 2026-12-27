@@ -64,6 +64,9 @@ src/main.rs + cli.rs        parse command and render top-level errors
   building or uploading. The remembered answers are a convenience and nothing
   more: no command reads them to decide anything, so a file that is missing or
   stale costs only the offer to reuse it.
+  A new rosco_m68k C program gets `libc = "newlib"` written down, while a
+  `rosco.toml` that does not say means `bundled`: projects made before that was
+  the default must not change. The C library is never asked about or remembered.
 - `emulator` starts the machine and attaches its console, from either a build
   of the emulator on this computer or its image. A firmware project is handed
   over here as a ROM set rather than as something to load, which is the one

@@ -80,9 +80,12 @@ impl ProjectPlan {
         let board = self.board;
         let what = match self.kind {
             ProjectKind::Program => {
-                let libc = match self.libc {
-                    Libc::Bundled => "",
-                    Libc::Newlib => "+newlib",
+                // Only the unusual choice is worth a mention.
+                let offered = offers_libc(board, self.kind, self.language);
+                let libc = if offered && self.libc == Libc::Bundled {
+                    "+libs"
+                } else {
+                    ""
                 };
                 format!("{board}/{}{libc}, {}", self.language.label(), self.target)
             }
@@ -99,6 +102,16 @@ impl ProjectPlan {
 /// Only an m68k C program has a choice of C library.
 pub fn offers_libc(board: Board, kind: ProjectKind, language: ProjectLanguage) -> bool {
     board == Board::RoscoM68k && kind == ProjectKind::Program && language == ProjectLanguage::C
+}
+
+/// What a new project gets. `Libc::default()` is something else: what a
+/// `rosco.toml` that does not say means, which has to stay `bundled`.
+pub fn default_libc(board: Board, kind: ProjectKind, language: ProjectLanguage) -> Libc {
+    if offers_libc(board, kind, language) {
+        Libc::Newlib
+    } else {
+        Libc::Bundled
+    }
 }
 
 pub fn create(plan: &ProjectPlan, destination: &Path) -> Result<()> {
@@ -141,7 +154,7 @@ fn program_templates(
 }
 
 /// Left out of a directory that has sources of its own.
-const EXAMPLE_SOURCES: &[&str] = &["kmain.c", "kmain.asm", "main.c", "main.s"];
+const ONLY_FOR_NEW_PROJECTS: &[&str] = &["kmain.c", "kmain.asm", "main.c", "main.s", ".gitignore"];
 
 /// Adds what a directory with only sources needs to build, without replacing
 /// anything. Returns the top-level entries that were added.
@@ -154,7 +167,7 @@ pub fn add_missing_support(
     let mut added = Vec::new();
     for template in program_templates(board, language, libc) {
         for entry in template.entries() {
-            if EXAMPLE_SOURCES.contains(&entry.path().to_string_lossy().as_ref()) {
+            if ONLY_FOR_NEW_PROJECTS.contains(&entry.path().to_string_lossy().as_ref()) {
                 continue;
             }
             if copy_missing(entry, destination)? {
@@ -309,6 +322,15 @@ mod tests {
         }
     }
 
+    fn plan_with_bundled_libraries(plan: ProjectPlan) -> ProjectPlan {
+        ProjectPlan {
+            board: Board::RoscoM68k,
+            language: ProjectLanguage::C,
+            libc: Libc::Bundled,
+            ..plan
+        }
+    }
+
     fn create_in(plan: &ProjectPlan, name: &str) -> tempfile::TempDir {
         let parent = tempfile::tempdir().unwrap();
         create(plan, &parent.path().join(name)).unwrap();
@@ -339,11 +361,13 @@ mod tests {
         assert!(project.join("Makefile").is_file());
         assert!(!project.join("libs").exists());
         assert!(!project.join("software.mk").exists());
+        let ignored = fs::read_to_string(project.join(".gitignore")).unwrap();
+        assert!(ignored.contains("compile_commands.json"), "{ignored}");
 
         let settings = fs::read_to_string(project.join(CONFIG_FILE)).unwrap();
         let config: crate::config::Config = toml::from_str(&settings).unwrap();
         assert_eq!(config.project.libc, Libc::Newlib);
-        assert!(plan.describe().contains("c+newlib"), "{}", plan.describe());
+        assert!(!plan.describe().contains("newlib"), "{}", plan.describe());
     }
 
     #[test]
@@ -558,6 +582,15 @@ mod tests {
         assert!(summary.contains("docker emulator"), "{summary}");
         // The question it sits in indents it, and it has to fit beside the
         // label on the narrowest terminal anyone still uses.
+        assert!(summary.chars().count() <= 58, "{summary}");
+
+        // The longest one there is.
+        let summary = ProjectPlan {
+            toolchain: Toolchain::Docker,
+            ..plan_with_bundled_libraries(plan)
+        }
+        .describe();
+        assert!(summary.contains("c+libs"), "{summary}");
         assert!(summary.chars().count() <= 58, "{summary}");
     }
 

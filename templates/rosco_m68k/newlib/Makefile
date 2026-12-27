@@ -1,82 +1,88 @@
-# rosco_m68k program, built against newlib.
+# rosco_m68k program.
 #
-# newlib and its rosco_m68k support are part of the toolchain, whether that is
-# the solderdemon_m68k SDK or the older rosco-m68k-toolchain:
-# m68k-elf-rosco-gcc links the startup code, the C library and the linker
-# script by itself, so this project carries no libraries of its own.
+# Every .c, .cpp, .S and .asm file in this directory is built into
+# <directory>.bin. The toolchain brings the startup code and the C library.
+#
+#   make            build the program
+#   make clean      delete everything that was built
+#
+# With the solderdemon_m68k SDK there are also `make ide`, `make disasm` and
+# `make symbols`, and `make` writes compile_commands.json, so an editor with
+# clangd can jump into the SDK and the C library.
 
-# The binary follows the directory name, which is where `rosco` looks for it.
-PROGRAM_BASENAME ?= $(notdir $(CURDIR))
+SRCS     ?= $(wildcard *.c *.cpp *.S *.asm)
+CPU      ?= 68000
+CPPFLAGS := # -DDEBUG -Iinclude
+CFLAGS   := -O2 -g -Wall -Wextra
+# Exceptions and RTTI are off to keep the binary small.
+CXXFLAGS := -std=gnu++20 -O2 -g -Wall -Wextra -fno-exceptions -fno-rtti
+LDFLAGS  := -Wl,--gc-sections
+LDLIBS   := # more libraries; -lm is always there
 
-CPU ?= 68000
-
-CC := m68k-elf-rosco-gcc
+CC  := m68k-elf-rosco-gcc
 CXX := m68k-elf-rosco-g++
-OBJCOPY := m68k-elf-rosco-objcopy
-SIZE := m68k-elf-rosco-size
-# Only called when there are .asm sources; the SDK does not include it.
-VASM := vasmm68k_mot
+
+# The SDK has the build rules. Older toolchains do not know --print-sdk.
+SDK_RULES := $(wildcard $(shell $(CC) --print-sdk 2>/dev/null)/mk/program.mk)
+
+ifneq ($(SDK_RULES),)
+include $(SDK_RULES)
+else
+
+# The same for toolchains without the SDK, such as the rosco_m68k Docker image.
+PROGRAM ?= $(or $(PROGRAM_BASENAME),$(notdir $(CURDIR)))
+# Apart from the SDK's objects: the two compilers' cannot be linked together.
+BUILD := build/no-sdk
+OBJS := $(patsubst %,$(BUILD)/%.o,$(basename $(SRCS)))
 
 # The board's registers and firmware tables sit at low fixed addresses, which
 # GCC would otherwise take for null pointer mistakes.
-FLAGS := -mcpu=$(CPU) -O2 -g -Wall -Wextra --param=min-pagesize=0 \
-         -ffunction-sections -fdata-sections -MMD -MP
-CFLAGS := -std=gnu11 $(FLAGS)
-# The solderdemon_m68k SDK has the C++ standard library. The older toolchain
-# has only the compiler: there, use <stdio.h> rather than <cstdio>, and write
-# new and delete yourself. Exceptions and RTTI are off to keep the binary
-# small; with the SDK, dropping the two flags turns them on.
-CXXFLAGS := -std=gnu++20 -fno-exceptions -fno-rtti $(FLAGS)
-VASMFLAGS := -Felf -m$(CPU) -quiet
+BASE := -mcpu=$(CPU) --param=min-pagesize=0 -ffunction-sections -fdata-sections -MMD -MP
 # There is no MMU to align pages for, so small ones keep the binary small.
-LDFLAGS := -mcpu=$(CPU) -Wl,--gc-sections \
-           -Wl,-z,max-page-size=16 -Wl,-z,common-page-size=16
-
-# Any other libraries to link. The maths one is always there: it costs nothing
-# until something in it is called.
-EXTRA_LIBS ?=
-
-CSOURCES := $(wildcard *.c)
-CXXSOURCES := $(wildcard *.cpp)
-ASMSOURCES := $(wildcard *.asm)
-OBJECTS := $(CSOURCES:.c=.o) $(CXXSOURCES:.cpp=.o) $(ASMSOURCES:.asm=.o)
+PAGES := -Wl,-z,max-page-size=16 -Wl,-z,common-page-size=16
 
 # C++ programs link with g++, which adds the C++ library - unless there is none,
 # in which case GCC answers with the bare name it was asked for and gcc links.
+# Without it, use <stdio.h> rather than <cstdio>, and write new and delete
+# yourself.
 LINK := $(CC)
-ifneq ($(CXXSOURCES),)
+ifneq ($(filter %.cpp,$(SRCS)),)
 ifneq ($(filter-out libstdc++.a,$(shell $(CXX) -print-file-name=libstdc++.a)),)
 LINK := $(CXX)
 endif
 endif
 
-ELF := $(PROGRAM_BASENAME).elf
-BINARY := $(PROGRAM_BASENAME).bin
-MAP := $(PROGRAM_BASENAME).map
+all: $(PROGRAM).bin
 
-all: $(BINARY)
+$(PROGRAM).bin: $(PROGRAM).elf
+	m68k-elf-rosco-objcopy -O binary $< $@
 
-$(BINARY): $(ELF)
-	$(OBJCOPY) -O binary $< $@
+$(PROGRAM).elf: $(OBJS)
+	$(LINK) -mcpu=$(CPU) $(LDFLAGS) $(PAGES) -Wl,-Map=$(BUILD)/$(notdir $(PROGRAM)).map -o $@ $^ $(LDLIBS) -lm
+	m68k-elf-rosco-size $@
 
-$(ELF): $(OBJECTS)
-	$(LINK) $(LDFLAGS) -Wl,-Map=$(MAP) -o $@ $^ $(EXTRA_LIBS) -lm
-	$(SIZE) $@
+$(BUILD)/%.o: %.c Makefile
+	@mkdir -p $(@D)
+	$(CC) $(BASE) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
-$(OBJECTS): Makefile
+$(BUILD)/%.o: %.cpp Makefile
+	@mkdir -p $(@D)
+	$(CXX) $(BASE) $(CPPFLAGS) $(CXXFLAGS) -c -o $@ $<
 
-%.o: %.c
-	$(CC) $(CFLAGS) -c -o $@ $<
-
-%.o: %.cpp
-	$(CXX) $(CXXFLAGS) -c -o $@ $<
-
-%.o: %.asm
-	$(VASM) $(VASMFLAGS) -o $@ $<
+$(BUILD)/%.o: %.S Makefile
+	@mkdir -p $(@D)
+	$(CC) $(BASE) $(CPPFLAGS) -g -c -o $@ $<
 
 clean:
-	$(RM) $(OBJECTS) $(OBJECTS:.o=.d) $(ELF) $(BINARY) $(MAP)
+	$(RM) -r build $(PROGRAM).elf $(PROGRAM).bin
 
--include $(OBJECTS:.o=.d)
+-include $(OBJS:.o=.d)
 
 .PHONY: all clean
+
+endif
+
+# vasm is a separate program, which only .asm sources need.
+$(BUILD)/%.o: %.asm Makefile
+	@mkdir -p $(@D)
+	vasmm68k_mot -Felf -m$(CPU) -quiet -o $@ $<

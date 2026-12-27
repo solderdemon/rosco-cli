@@ -1,0 +1,9 @@
+# Built files
+build/
+*.bin
+*.elf
+*.lst
+
+# Made for the editor
+.cache/
+compile_commands.json
