@@ -8,8 +8,9 @@
 # hands the CPU at reset, and the rest runs from $E00000 where the ROM is
 # mapped.
 
-# The image follows the directory name, which is where `rosco` looks for it.
-TARGET := $(notdir $(CURDIR))
+# The image follows the directory name, which is where `rosco` looks for it,
+# with "_" for spaces and brackets, which make cannot handle.
+TARGET := $(shell basename "$(CURDIR)" | tr " ()'&;" ______)
 
 AS := vasmm68k_mot
 ASFLAGS := -m68010 -Fbin -quiet

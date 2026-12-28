@@ -391,17 +391,29 @@ impl Config {
             return Ok(resolve_from(project_root, path));
         }
 
-        let build_dir = self.build_directory(project_root);
-        let name = build_dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .filter(|name| !name.is_empty())
+        let name = self
+            .program_name(project_root)
             .context("cannot infer artifact name; set project.artifact in rosco.toml")?;
         let extension = match self.project.kind {
             ProjectKind::Program => "bin",
             ProjectKind::Firmware => "rom",
         };
-        Ok(build_dir.join(format!("{name}.{extension}")))
+        Ok(self
+            .build_directory(project_root)
+            .join(format!("{name}.{extension}")))
+    }
+
+    /// What the build names its output after: the directory it runs in, with
+    /// `_` for the characters that make and the shell would trip over. The
+    /// templates and the SDK's program.mk replace the same ones.
+    pub fn program_name(&self, project_root: &Path) -> Result<String> {
+        let build_dir = self.build_directory(project_root);
+        let name = build_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .context("cannot determine project directory name")?;
+        Ok(name.replace([' ', '(', ')', '\'', '&', ';'], "_"))
     }
 
     pub fn to_value(&self) -> Result<toml::Value> {
@@ -436,6 +448,21 @@ mod tests {
         assert_eq!(config.project.kind, ProjectKind::Program);
         assert_eq!(config.build.toolchain, Toolchain::Docker);
         assert_eq!(config.upload.load_address, 0x0800);
+    }
+
+    #[test]
+    fn a_directory_name_make_cannot_handle_is_changed_for_the_program() {
+        let config = Config::default();
+        for (directory, program) in [
+            ("/My Projects/hello", "hello.bin"),
+            ("/work/my game", "my_game.bin"),
+            ("/work/game (1)", "game__1_.bin"),
+            ("/work/Mike's game", "Mike_s_game.bin"),
+            ("/work/моя гра", "моя_гра.bin"),
+        ] {
+            let root = Path::new(directory);
+            assert_eq!(config.artifact_path(root).unwrap(), root.join(program));
+        }
     }
 
     #[test]

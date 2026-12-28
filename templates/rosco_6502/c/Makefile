@@ -4,8 +4,9 @@
 # `pacman -S cc65` or `brew install cc65`. `rosco build` can also run it in
 # Docker instead, leaving nothing on this computer.
 
-# The binary follows the directory name, which is where `rosco` looks for it.
-TARGET := $(notdir $(CURDIR))
+# The binary follows the directory name, which is where `rosco` looks for it,
+# with "_" for spaces and brackets, which make cannot handle.
+TARGET := $(shell basename "$(CURDIR)" | tr " ()'&;" ______)
 
 CC := cl65
 DA := da65

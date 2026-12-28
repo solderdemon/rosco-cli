@@ -44,7 +44,7 @@ pub fn build(project_root: &Path, config: &Config, clean: bool) -> Result<BuildO
         // Explicit, because software.mk goes by the name of the mount.
         args.push(format!(
             "PROGRAM_BASENAME={}",
-            build_directory_name(config, project_root)?
+            config.program_name(project_root)?
         ));
     }
     runner
@@ -143,16 +143,6 @@ fn source_language(directory: &Path, board: Board) -> Result<Option<ProjectLangu
     Ok(language)
 }
 
-fn build_directory_name(config: &Config, project_root: &Path) -> Result<String> {
-    config
-        .build_directory(project_root)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
-        .context("cannot determine project directory name")
-}
-
 struct Runner<'a> {
     project_root: &'a Path,
     config: &'a Config,
@@ -166,7 +156,8 @@ impl<'a> Runner<'a> {
         let workspace = match config.build.toolchain {
             Toolchain::Docker => {
                 docker::ensure_available()?;
-                let name = build_directory_name(config, project_root)?;
+                // Without spaces, so Makefiles that use $(CURDIR) work too.
+                let name = config.program_name(project_root)?;
                 Some(format!("{CONTAINER_WORKSPACE}/{name}"))
             }
             Toolchain::Host => {

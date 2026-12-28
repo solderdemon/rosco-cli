@@ -8,8 +8,9 @@
 # in bank 0, which is the one the board selects at reset, and the other three
 # banks left empty.
 
-# The image follows the directory name, which is where `rosco` looks for it.
-TARGET := $(notdir $(CURDIR))
+# The image follows the directory name, which is where `rosco` looks for it,
+# with "_" for spaces and brackets, which make cannot handle.
+TARGET := $(shell basename "$(CURDIR)" | tr " ()'&;" ______)
 
 AS := ca65
 LD := ld65

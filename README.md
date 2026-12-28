@@ -415,7 +415,9 @@ build. Edits keep the rest of the file, comments included, as you wrote it.
 Configuration is optional. Without `rosco.toml`, the CLI builds a rosco_m68k
 project with `make all` and expects `<project-directory>.bin`, matching
 rosco_m68k's `software.mk`; the 6502 templates follow the same convention.
-The project directory is mounted below `/workspace` under its own name, so a
+Spaces, brackets, `'`, `&` and `;` in the directory's name become `_`, because
+make cannot handle them: `my game` builds `my_game.bin`.
+The project directory is mounted below `/workspace` under that name, so a
 Makefile that names its output after the directory it builds in produces the
 same file in Docker as it does here. Generated files stay on the host and, on
 Unix, retain the project directory's ownership. If the configured Docker image

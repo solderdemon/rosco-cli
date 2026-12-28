@@ -1,7 +1,8 @@
 # rosco_m68k program.
 #
 # Every .c, .cpp, .S and .asm file in this directory is built into
-# <directory>.bin. The toolchain brings the startup code and the C library.
+# <directory>.bin, with "_" for spaces and brackets. The toolchain brings the
+# startup code and the C library.
 #
 #   make            build the program
 #   make clean      delete everything that was built
@@ -30,7 +31,8 @@ include $(SDK_RULES)
 else
 
 # The same for toolchains without the SDK, such as the rosco_m68k Docker image.
-PROGRAM ?= $(or $(PROGRAM_BASENAME),$(notdir $(CURDIR)))
+DIR_NAME := $(shell basename "$(CURDIR)" | tr " ()'&;" ______)
+PROGRAM ?= $(or $(PROGRAM_BASENAME),$(DIR_NAME))
 # Apart from the SDK's objects: the two compilers' cannot be linked together.
 BUILD := build/no-sdk
 OBJS := $(patsubst %,$(BUILD)/%.o,$(basename $(SRCS)))

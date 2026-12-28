@@ -87,8 +87,8 @@ ifneq ($(LD_SUPPORT_MMU),true)
 LDFLAGS+=-z max-page-size=16 -z common-page-size=16
 endif
 
-# Output config (assume name of directory)
-PROGRAM_BASENAME=$(shell basename $(CURDIR))
+# Output config (assume name of directory, with "_" for spaces and brackets)
+PROGRAM_BASENAME:=$(shell basename "$(CURDIR)" | tr " ()'&;" ______)
 
 # Set other output files using output basname
 ELF=$(PROGRAM_BASENAME).elf
