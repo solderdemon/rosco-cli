@@ -241,7 +241,7 @@ fn parse_params(data: &[u8]) -> Params {
         _ => None,
     };
     let chkt = get(7)
-        .filter(|byte| matches!(byte, b'1' | b'2' | b'3'))
+        .filter(|byte| matches!(byte, b'1'..=b'3'))
         .unwrap_or(b'1');
 
     Params {
