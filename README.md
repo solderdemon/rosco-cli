@@ -58,8 +58,8 @@ Make sure Cargo's binary directory (`$HOME/.cargo/bin` on Linux or
 Bump `version` in `Cargo.toml`, commit, then push a matching tag:
 
 ```sh
-git tag v0.6.0
-git push origin v0.6.0
+git tag v0.7.0
+git push origin v0.7.0
 ```
 
 The `Release` workflow builds every target, and publishes the archives and the
@@ -641,7 +641,7 @@ libraries, is debugged as it is built.
 
 GDB comes from where the compilers do: from the solderdemon_m68k SDK's image, or
 with `--host` from `PATH`, where `toolchain/build-gdb.sh` in a checkout of the
-SDK puts it. The emulator has to be newer than 1.3.0.
+SDK puts it. `rosco debug` needs rosco-emulator 1.4.0 or newer.
 
 GDB commands after `--` run once the program has stopped at `main()`:
 

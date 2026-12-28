@@ -225,8 +225,7 @@ pub fn launch_debugger(
         None => Box::new(session.console()?),
     };
 
-    const TOO_OLD: &str =
-        "the emulator stopped; `rosco debug` needs a rosco-emulator newer than 1.3.0";
+    const TOO_OLD: &str = "the emulator stopped; `rosco debug` needs rosco-emulator 1.4.0 or newer";
     // One that does not know the machine's CPU stops right after it has opened
     // the port.
     std::thread::sleep(Duration::from_millis(500));
