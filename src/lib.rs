@@ -3,6 +3,7 @@ pub mod build;
 pub mod cli;
 pub mod config;
 pub mod console;
+pub mod debug;
 pub mod docker;
 pub mod emulator;
 pub mod ihex;

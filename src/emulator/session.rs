@@ -4,40 +4,51 @@ use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
+use super::EmulatorOptions;
 use crate::docker;
 
 pub struct EmulatorSession {
-    /// Held for its `Drop`.
-    _process: Process,
+    process: Process,
     console: TcpStream,
     bridge: Option<TcpStream>,
+    late_bridge: Option<Listener>,
 }
 
 impl EmulatorSession {
     /// Waits for the emulator to connect back.
     pub(super) fn attach(
         mut process: Process,
-        listeners: &Listeners,
+        listeners: Listeners,
         timeout: Duration,
-        own_firmware: bool,
+        options: &EmulatorOptions,
     ) -> Result<Self> {
         if let Some(stderr) = process.child.stderr.take() {
-            relay_diagnostics(stderr, own_firmware);
+            relay_diagnostics(stderr, options.firmware.is_some());
         }
+        let debugger = process.child.stdout.take().map(watch_for_debugger_port);
         let console = listeners.console.accept(&mut process.child, timeout)?;
         // The script starts after the console is there.
-        let bridge = match &listeners.bridge {
-            Some(bridge) => Some(bridge.accept(&mut process.child, timeout)?),
-            None => None,
+        let (bridge, late_bridge) = match listeners.bridge {
+            // Not before the debugger lets the machine run.
+            Some(bridge) if debugger.is_some() => (None, Some(bridge)),
+            Some(bridge) => (Some(bridge.accept(&mut process.child, timeout)?), None),
+            None => (None, None),
         };
+        if let Some(debugger) = debugger
+            && debugger.recv_timeout(timeout).is_err()
+        {
+            bail!("the emulator did not open a port for the debugger");
+        }
         Ok(Self {
-            _process: process,
+            process,
             console,
             bridge,
+            late_bridge,
         })
     }
 
@@ -50,6 +61,26 @@ impl EmulatorSession {
     /// There is one reader for it, so it can be taken once.
     pub fn take_bridge(&mut self) -> Option<TcpStream> {
         self.bridge.take()
+    }
+
+    /// In a debugging session, where the script starts with the machine.
+    pub fn when_bridged(&mut self, attach: impl FnOnce(TcpStream) + Send + 'static) {
+        if let Some(listener) = self.late_bridge.take() {
+            std::thread::spawn(move || {
+                if let Ok(bridge) = listener.accept_whenever() {
+                    attach(bridge);
+                }
+            });
+        }
+    }
+
+    pub fn container(&self) -> Option<&str> {
+        self.process.container.as_deref()
+    }
+
+    /// Whether the emulator ended by itself, and not well.
+    pub fn failed(&mut self) -> bool {
+        matches!(self.process.child.try_wait(), Ok(Some(status)) if !status.success())
     }
 }
 
@@ -133,15 +164,7 @@ impl Listener {
         let deadline = Instant::now() + timeout;
         loop {
             match self.listener.accept() {
-                Ok((stream, _)) => {
-                    // macOS and the BSDs pass the listener's non-blocking mode
-                    // on to the connection.
-                    stream
-                        .set_nonblocking(false)
-                        .and_then(|()| stream.set_nodelay(true))
-                        .context("could not configure the emulator console connection")?;
-                    return Ok(stream);
-                }
+                Ok((stream, _)) => return configured(stream),
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {}
                 Err(error) => return Err(error).context("emulator console connection failed"),
             }
@@ -163,6 +186,36 @@ impl Listener {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+
+    fn accept_whenever(self) -> Result<TcpStream> {
+        self.listener.set_nonblocking(false)?;
+        configured(self.listener.accept()?.0)
+    }
+}
+
+fn configured(stream: TcpStream) -> Result<TcpStream> {
+    // macOS and the BSDs pass the listener's non-blocking mode on to the
+    // connection.
+    stream
+        .set_nonblocking(false)
+        .and_then(|()| stream.set_nodelay(true))
+        .context("could not configure the emulator console connection")?;
+    Ok(stream)
+}
+
+/// Answers once the port is open. Connecting to find out would not do: the
+/// emulator takes only one connection.
+fn watch_for_debugger_port(stdout: std::process::ChildStdout) -> mpsc::Receiver<()> {
+    let (ready, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let reader = std::io::BufReader::new(stdout);
+        for line in std::io::BufRead::lines(reader).map_while(Result::ok) {
+            if line.contains("gdbstub: listening") {
+                let _ = ready.send(());
+            }
+        }
+    });
+    answer
 }
 
 fn relay_diagnostics(stderr: std::process::ChildStderr, own_firmware: bool) {

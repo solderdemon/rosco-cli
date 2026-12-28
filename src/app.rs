@@ -11,10 +11,12 @@ use anyhow::{Context, Result, bail};
 
 use crate::build;
 use crate::cli::{
-    BuildArgs, Cli, MonitorArgs, RoscoCommand, RunArgs, ToolchainArgs, UploadArgs, WatchArgs,
+    BuildArgs, Cli, DebugArgs, MonitorArgs, RoscoCommand, RunArgs, ToolchainArgs, UploadArgs,
+    WatchArgs,
 };
 use crate::config::{Config, resolve_from};
 use crate::console::Watch;
+use crate::debug::Debugger;
 use crate::emulator;
 use crate::settings;
 use crate::update;
@@ -35,6 +37,7 @@ pub fn run(cli: Cli) -> Result<()> {
         RoscoCommand::Upload(args) => upload(&Project::open(&project)?, &args),
         RoscoCommand::Monitor(args) => monitor(&Project::open(&project)?, &args),
         RoscoCommand::Run(args) => build_and_run(Project::open(&project)?, &args),
+        RoscoCommand::Debug(args) => debug(Project::open(&project)?, &args),
         RoscoCommand::Doctor => doctor::report(&Project::open(&project)?),
         RoscoCommand::Ports(args) => {
             // Only so that a broken rosco.toml is reported here too.
@@ -139,6 +142,28 @@ fn build_and_run(mut project: Project, args: &RunArgs) -> Result<()> {
     let mut port = board::open(config, &args.serial)?;
     board::upload(&mut *port, &artifact, config)?;
     board::monitor(port, &watch(&args.watch))
+}
+
+fn debug(mut project: Project, args: &DebugArgs) -> Result<()> {
+    choose_toolchain(&mut project.config, args.toolchain);
+    let config = &project.config;
+    Debugger::check(config)?;
+    if args.emulator.hardware {
+        bail!("`rosco debug` works in the emulator only");
+    }
+    let mut debugger = Debugger::find(&project.root, config, args.server)?;
+    let runner = machine::runner(&project, &args.emulator)?;
+
+    let artifact = build::build_for_debugging(&project.root, config, args.clean)?.artifact;
+    debugger.load(&artifact, args.gdb_port)?;
+
+    let mut options = machine::options(config, &args.emulator, Some(&artifact), runner)?;
+    machine::require_family(
+        &options.machine,
+        emulator::board_family(config.project.board),
+    )?;
+    options.gdb_port = Some(debugger.port);
+    machine::launch_debugger(&project, args, &options, &debugger)
 }
 
 fn watch(args: &WatchArgs) -> Watch {

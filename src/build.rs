@@ -20,6 +20,20 @@ pub struct BuildOutput {
 }
 
 pub fn build(project_root: &Path, config: &Config, clean: bool) -> Result<BuildOutput> {
+    make(project_root, config, clean, false)
+}
+
+/// Not optimised, and apart from the ordinary build, where the Makefile knows
+/// `DEBUG=1`. Others build what they always do.
+pub fn build_for_debugging(
+    project_root: &Path,
+    config: &Config,
+    clean: bool,
+) -> Result<BuildOutput> {
+    make(project_root, config, clean, true)
+}
+
+fn make(project_root: &Path, config: &Config, clean: bool, debug: bool) -> Result<BuildOutput> {
     let runner = Runner::prepare(project_root, config)?;
     add_missing_support(project_root, config)?;
 
@@ -47,11 +61,28 @@ pub fn build(project_root: &Path, config: &Config, clean: bool) -> Result<BuildO
             config.program_name(project_root)?
         ));
     }
+    if debug && config.build.program == "make" {
+        args.push("DEBUG=1".into());
+    }
     runner
         .run(&config.build.working_directory, &args)
         .context("build command failed")?;
 
-    let artifact = config.artifact_path(project_root)?;
+    let mut artifact = config.artifact_path(project_root)?;
+    if debug && let Some(name) = artifact.file_name() {
+        let apart = config
+            .build_directory(project_root)
+            .join("build/debug")
+            .join(name);
+        if apart.is_file() {
+            artifact = apart;
+        } else {
+            eprintln!(
+                "This Makefile has no debug build (DEBUG=1), so this is the ordinary one: \
+                 steps may jump about and some variables be missing."
+            );
+        }
+    }
     if !artifact.is_file() {
         bail!(
             "build succeeded but artifact was not found at {}; set project.artifact in rosco.toml",
@@ -143,6 +174,12 @@ fn source_language(directory: &Path, board: Board) -> Result<Option<ProjectLangu
     Ok(language)
 }
 
+/// Where the project is inside a container.
+pub fn container_workspace(project_root: &Path, config: &Config) -> Result<String> {
+    let name = config.program_name(project_root)?;
+    Ok(format!("{CONTAINER_WORKSPACE}/{name}"))
+}
+
 struct Runner<'a> {
     project_root: &'a Path,
     config: &'a Config,
@@ -157,8 +194,7 @@ impl<'a> Runner<'a> {
             Toolchain::Docker => {
                 docker::ensure_available()?;
                 // Without spaces, so Makefiles that use $(CURDIR) work too.
-                let name = config.program_name(project_root)?;
-                Some(format!("{CONTAINER_WORKSPACE}/{name}"))
+                Some(container_workspace(project_root, config)?)
             }
             Toolchain::Host => {
                 ensure_host_toolchain(Needs::of_project(project_root, config))?;

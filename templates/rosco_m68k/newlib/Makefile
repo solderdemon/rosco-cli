@@ -5,6 +5,7 @@
 # startup code and the C library.
 #
 #   make            build the program
+#   make DEBUG=1    build/debug/<program>.elf, which `rosco debug` uses
 #   make clean      delete everything that was built
 #
 # With the solderdemon_m68k SDK there are also `make ide`, `make disasm` and
@@ -35,6 +36,12 @@ DIR_NAME := $(shell basename "$(CURDIR)" | tr " ()'&;" ______)
 PROGRAM ?= $(or $(PROGRAM_BASENAME),$(DIR_NAME))
 # Apart from the SDK's objects: the two compilers' cannot be linked together.
 BUILD := build/no-sdk
+ifeq ($(DEBUG),1)
+BUILD := $(BUILD)/debug
+PROGRAM := build/debug/$(notdir $(PROGRAM))
+CFLAGS += -O0
+CXXFLAGS += -O0
+endif
 OBJS := $(patsubst %,$(BUILD)/%.o,$(basename $(SRCS)))
 
 # The board's registers and firmware tables sit at low fixed addresses, which
@@ -60,6 +67,7 @@ $(PROGRAM).bin: $(PROGRAM).elf
 	m68k-elf-rosco-objcopy -O binary $< $@
 
 $(PROGRAM).elf: $(OBJS)
+	@mkdir -p $(@D)
 	$(LINK) -mcpu=$(CPU) $(LDFLAGS) $(PAGES) -Wl,-Map=$(BUILD)/$(notdir $(PROGRAM)).map -o $@ $^ $(LDLIBS) -lm
 	m68k-elf-rosco-size $@
 

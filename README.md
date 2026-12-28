@@ -474,6 +474,8 @@ target and set `image = "rosco-6502-toolchain:local"`.
 - `rosco run [--clean]` — build, upload, and open an interactive UART session;
   `--expect`, `--fail-on` and `--timeout` end it by themselves with a pass or
   a fail.
+- `rosco debug [--clean] [--server]` — build for debugging and run the program in
+  the emulator under GDB; see [Debugging](#debugging).
 - `rosco ports [--all]` — list USB-UART candidates and their USB metadata;
   `--all` also shows built-in and non-USB serial ports.
 - `rosco config <list|get|set|unset|path|edit>` — read and write saved
@@ -602,6 +604,54 @@ an LED dimmed with PWM, looks like flicker.
 
 Cards need rosco-emulator 1.2.0 or newer. The `ps2` card, and the GPIO tab's port
 directions, LEDs and push buttons, need one newer than 1.2.0.
+
+### Debugging
+
+`rosco debug` builds the program without optimisation, starts it in the emulator
+and stops at `main()`, in GDB:
+
+```text
+$ rosco debug
+Temporary breakpoint 1, main () at main.c:11
+11      int main(void) {
+(gdb) break add
+(gdb) continue
+Breakpoint 2, add (a=3, b=0) at main.c:7
+(gdb) print a
+```
+
+| Command | What it does |
+| --- | --- |
+| `break draw`, `break main.c:42` | stop at a function or a line |
+| `continue`, `next`, `step`, `finish` | go on, or by a line, into a call, out of a function |
+| `print player`, `info locals`, `backtrace` | look around |
+| `watch score` | stop when a variable changes |
+| Ctrl-C | stop the running program |
+| `layout src` | show the source above the prompt |
+| `quit` | leave, and stop the emulator |
+
+It works with C and C++ programs for the rosco_m68k, in the emulator only. GDB
+has the keyboard, so to type into the program add `--ui` and use the console in
+the panel. The first stop takes a few seconds, while the firmware boots.
+
+The debug build goes into `build/debug` and leaves the ordinary one alone. It is
+slower and larger, so code that depends on exact timing can behave differently.
+A project whose Makefile does not know `DEBUG=1`, such as one with the bundled
+libraries, is debugged as it is built.
+
+GDB comes from where the compilers do: from the solderdemon_m68k SDK's image, or
+with `--host` from `PATH`, where `toolchain/build-gdb.sh` in a checkout of the
+SDK puts it. The emulator has to be newer than 1.3.0.
+
+GDB commands after `--` run once the program has stopped at `main()`:
+
+```sh
+rosco debug -- -ex "break add" -ex continue
+```
+
+An editor brings a debugger of its own. `rosco debug --server --gdb-port 2159`
+starts the emulator, waits for one to connect to that port, and leaves the
+terminal to the program's console.
 
 ### Checking a program from a script or CI
 

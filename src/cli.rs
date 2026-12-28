@@ -28,6 +28,8 @@ pub enum RoscoCommand {
     Monitor(MonitorArgs),
     /// Build, upload, and open an interactive UART session.
     Run(RunArgs),
+    /// Build for debugging, and run the program in the emulator under GDB.
+    Debug(DebugArgs),
     /// List USB serial ports that may be connected to a board.
     Ports(PortsArgs),
     /// Read and write saved settings.
@@ -164,6 +166,31 @@ pub struct RunArgs {
 
     #[command(flatten)]
     pub watch: WatchArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct DebugArgs {
+    /// Run the configured clean command before building.
+    #[arg(long)]
+    pub clean: bool,
+
+    /// Do not start GDB, but wait for an editor or another debugger to connect.
+    #[arg(long)]
+    pub server: bool,
+
+    /// Port for the debugger, instead of any free one.
+    #[arg(long, value_name = "PORT")]
+    pub gdb_port: Option<u16>,
+
+    #[command(flatten)]
+    pub toolchain: ToolchainArgs,
+
+    #[command(flatten)]
+    pub emulator: EmulatorArgs,
+
+    /// More options for GDB, after `--`, for example `-- -ex "break draw"`.
+    #[arg(last = true, conflicts_with = "server")]
+    pub gdb_args: Vec<String>,
 }
 
 /// Watching the console for an answer, so a session can end on its own and
@@ -315,6 +342,16 @@ pub struct SerialArgs {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn debug_passes_on_what_follows_the_dashes() {
+        let cli = Cli::parse_from(["rosco", "debug", "--ui", "--", "-ex", "break add"]);
+        let RoscoCommand::Debug(args) = cli.command else {
+            panic!("not debug");
+        };
+        assert!(args.emulator.ui);
+        assert_eq!(args.gdb_args, ["-ex", "break add"]);
+    }
 
     #[test]
     fn binary_is_named_rosco_and_parses_run_options() {

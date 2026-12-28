@@ -27,6 +27,7 @@ fn options(program: PathBuf, machine: &str) -> EmulatorOptions {
         sd_card: None,
         cards: Vec::new(),
         bridge: false,
+        gdb_port: None,
         extra_args: Vec::new(),
     }
 }

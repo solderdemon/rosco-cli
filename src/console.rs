@@ -278,6 +278,18 @@ pub fn console(
     }
 }
 
+/// While something else, such as a debugger, has the keyboard.
+pub fn print_in_background(mut reader: Box<dyn Read + Send>) {
+    std::thread::spawn(move || {
+        let mut buffer = [0_u8; 4096];
+        while let Ok(count @ 1..) = reader.read(&mut buffer) {
+            let mut stdout = std::io::stdout();
+            let _ = stdout.write_all(&buffer[..count]);
+            let _ = stdout.flush();
+        }
+    });
+}
+
 enum End {
     Watched(Verdict),
     TimedOut,

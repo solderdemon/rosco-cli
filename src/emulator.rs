@@ -16,6 +16,7 @@ mod host;
 mod resolve;
 mod session;
 
+pub(crate) use container::CONTAINER_PREFIX;
 pub(crate) use resolve::same_file;
 pub use resolve::{DEFAULT_PROGRAM, PROGRAM_ENV, resolve_program, resolve_runner};
 pub use session::EmulatorSession;
@@ -34,6 +35,8 @@ pub struct EmulatorOptions {
     pub cards: Vec<Card>,
     /// Whether the emulator reports what the cards do, for the panel.
     pub bridge: bool,
+    /// Waits, stopped, for a debugger on this port of this computer.
+    pub gdb_port: Option<u16>,
     pub extra_args: Vec<String>,
 }
 
@@ -167,9 +170,23 @@ fn arguments(options: &EmulatorOptions, layout: &Layout) -> Vec<OsString> {
             arguments.push(Card::Ps2.to_string().into());
         }
     }
+    if let Some(port) = options.gdb_port {
+        arguments.extend([
+            "-debug".into(),
+            "-debugger".into(),
+            "gdbstub".into(),
+            "-debugger_host".into(),
+            layout.debugger_host.into(),
+            "-debugger_port".into(),
+            port.to_string().into(),
+        ]);
+    }
     arguments.extend(options.extra_args.iter().map(OsString::from));
     arguments
 }
+
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
 
 /// Where things are as the emulator sees them: on this computer, or inside the
 /// container.
@@ -179,6 +196,8 @@ struct Layout {
     rom_path: Option<OsString>,
     directories: OsString,
     console: String,
+    /// The address the debugger's port is opened on.
+    debugger_host: &'static str,
     /// Connects the cards to the panel.
     script: Option<OsString>,
 }
@@ -190,10 +209,19 @@ fn bridge_script(scratch: &Path, address: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn quiet(command: &mut Command) {
+fn quiet(command: &mut Command, options: &EmulatorOptions) {
     command.stdin(Stdio::null());
     command.stdout(Stdio::null());
     command.stderr(Stdio::piped());
+    if options.gdb_port.is_some() {
+        // It says there when the debugger can connect.
+        command.stdout(Stdio::piped());
+        // Ctrl-C is for GDB, which stops the program and not the emulator.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(command, 0);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(command, CREATE_NEW_PROCESS_GROUP);
+    }
 }
 
 /// Collects what the machine prints in `seconds`, for scripted checks.
@@ -253,6 +281,7 @@ mod tests {
             sd_card: None,
             cards: Vec::new(),
             bridge: false,
+            gdb_port: None,
             extra_args: Vec::new(),
         }
     }
@@ -276,6 +305,7 @@ mod tests {
                 rom_path: None,
                 directories: "/tmp".into(),
                 console: "127.0.0.1:4321".into(),
+                debugger_host: "127.0.0.1",
                 script: Some("/tmp/panel.lua".into()),
             },
         );
@@ -302,6 +332,7 @@ mod tests {
                 rom_path: None,
                 directories: "/tmp".into(),
                 console: "127.0.0.1:4321".into(),
+                debugger_host: "127.0.0.1",
                 script: None,
             },
         );

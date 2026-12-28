@@ -25,7 +25,7 @@ const IMAGE_ROMS: &str = "/opt/rosco/roms";
 const DOCKER_HOST_ALIAS: &str = "host.docker.internal";
 
 /// Also how abandoned containers are recognised.
-const CONTAINER_PREFIX: &str = "rosco-cli-";
+pub const CONTAINER_PREFIX: &str = "rosco-cli-";
 
 pub(super) fn start(
     options: &EmulatorOptions,
@@ -62,11 +62,14 @@ pub(super) fn start(
     }
     command.args(["--add-host", &format!("{DOCKER_HOST_ALIAS}:host-gateway")]);
     command.args(["--env", "SDL_VIDEODRIVER=dummy"]);
+    if let Some(port) = options.gdb_port {
+        command.args(["--publish", &format!("127.0.0.1:{port}:{port}")]);
+    }
     command.args(&mounts.0);
     // The image's entrypoint is the emulator.
     command.arg(image);
     command.args(arguments(options, &layout));
-    quiet(&mut command);
+    quiet(&mut command, options);
 
     let child = command
         .spawn()
@@ -76,12 +79,7 @@ pub(super) fn start(
         container: Some(container),
         _scratch: scratch,
     };
-    EmulatorSession::attach(
-        process,
-        &listeners,
-        CONNECT_TIMEOUT,
-        options.firmware.is_some(),
-    )
+    EmulatorSession::attach(process, listeners, CONNECT_TIMEOUT, options)
 }
 
 fn container_layout(options: &EmulatorOptions, port: u16, mounts: &mut Mounts) -> Result<Layout> {
@@ -115,6 +113,7 @@ fn container_layout(options: &EmulatorOptions, port: u16, mounts: &mut Mounts) -
         },
         directories: OsString::from("/tmp"),
         console: format!("{DOCKER_HOST_ALIAS}:{port}"),
+        debugger_host: "0.0.0.0",
         script: None,
     })
 }

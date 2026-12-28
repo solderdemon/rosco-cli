@@ -6,10 +6,11 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 
 use super::{Project, watch};
-use crate::cli::{EmulatorArgs, WatchArgs};
+use crate::cli::{DebugArgs, EmulatorArgs, WatchArgs};
 use crate::config::{Card, Config, ProjectKind, Target};
 use crate::console::{self, ConsoleKind};
-use crate::emulator::{self, EmulatorOptions, Firmware};
+use crate::debug::Debugger;
+use crate::emulator::{self, EmulatorOptions, EmulatorSession, Firmware};
 use crate::install;
 use crate::panel::{About, Panel};
 
@@ -91,6 +92,7 @@ pub fn options(
             .or_else(|| config.emulator.sd_card.clone()),
         cards: cards(config, args)?,
         bridge: args.ui,
+        gdb_port: None,
         extra_args: config.emulator.args.clone(),
     })
 }
@@ -177,17 +179,7 @@ pub fn launch(
         eprintln!("Starting {}", options.machine);
     }
 
-    let mut session = emulator::start(options).map_err(|error| {
-        if options.cards.is_empty() {
-            error
-        } else {
-            error.context(if options.cards.contains(&Card::Ps2) {
-                "the ps2 card needs a rosco-emulator newer than 1.2.0"
-            } else {
-                "expansion cards need rosco-emulator 1.2.0 or newer"
-            })
-        }
-    })?;
+    let mut session = start(options)?;
     let stream = session.console()?;
     // Time reads out so Ctrl-] is noticed promptly.
     stream
@@ -209,6 +201,73 @@ pub fn launch(
         ConsoleKind::Emulator,
         &watch(watching),
     )
+}
+
+/// Under a debugger. With `--server`, the debugger is somebody else's.
+pub fn launch_debugger(
+    project: &Project,
+    args: &DebugArgs,
+    options: &EmulatorOptions,
+    debugger: &Debugger,
+) -> Result<()> {
+    let panel = panel(project, &args.emulator, options)?;
+    let mut session = start(options)?;
+    let stream = session.console()?;
+    let reader: Box<dyn std::io::Read + Send> = match &panel {
+        Some(panel) => {
+            let console = session.console()?;
+            let connect = panel.connector();
+            session.when_bridged(move |bridge| {
+                let _ = connect.attach(console, bridge);
+            });
+            Box::new(panel.tee(session.console()?))
+        }
+        None => Box::new(session.console()?),
+    };
+
+    const TOO_OLD: &str =
+        "the emulator stopped; `rosco debug` needs a rosco-emulator newer than 1.3.0";
+    // One that does not know the machine's CPU stops right after it has opened
+    // the port.
+    std::thread::sleep(Duration::from_millis(500));
+    if session.failed() {
+        bail!(TOO_OLD);
+    }
+
+    if args.server {
+        eprintln!("{}", debugger.instructions());
+        stream
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .context("could not set a read timeout on the emulator console")?;
+        console::console(
+            reader,
+            Box::new(stream),
+            ConsoleKind::Emulator,
+            &Default::default(),
+        )?;
+    } else {
+        console::print_in_background(reader);
+        let result = debugger.run(session.container(), &args.gdb_args);
+        if session.failed() {
+            bail!(TOO_OLD);
+        }
+        result?;
+    }
+    Ok(())
+}
+
+fn start(options: &EmulatorOptions) -> Result<EmulatorSession> {
+    emulator::start(options).map_err(|error| {
+        if options.cards.is_empty() {
+            error
+        } else {
+            error.context(if options.cards.contains(&Card::Ps2) {
+                "the ps2 card needs a rosco-emulator newer than 1.2.0"
+            } else {
+                "expansion cards need rosco-emulator 1.2.0 or newer"
+            })
+        }
+    })
 }
 
 /// For the commands that do not build one themselves.

@@ -73,16 +73,13 @@ impl Panel {
         format!("http://127.0.0.1:{}/", self.port)
     }
 
+    /// Attaches later, from another thread.
+    pub fn connector(&self) -> Connector {
+        Connector(self.hub.clone())
+    }
+
     pub fn attach(&self, console: TcpStream, bridge: TcpStream) -> Result<()> {
-        let commands = bridge
-            .try_clone()
-            .context("could not clone the panel's connection to the emulator")?;
-        self.hub.connect(console, commands);
-        let hub = self.hub.clone();
-        std::thread::spawn(move || {
-            let _ = relay(bridge, &hub);
-        });
-        Ok(())
+        self.connector().attach(console, bridge)
     }
 
     /// Shows the page what the terminal shows.
@@ -103,6 +100,22 @@ impl Panel {
                 open(&url);
             }
         });
+    }
+}
+
+pub struct Connector(Arc<Hub>);
+
+impl Connector {
+    pub fn attach(self, console: TcpStream, bridge: TcpStream) -> Result<()> {
+        let commands = bridge
+            .try_clone()
+            .context("could not clone the panel's connection to the emulator")?;
+        self.0.connect(console, commands);
+        let hub = self.0;
+        std::thread::spawn(move || {
+            let _ = relay(bridge, &hub);
+        });
+        Ok(())
     }
 }
 

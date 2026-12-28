@@ -83,6 +83,8 @@ src/main.rs + cli.rs        parse command and render top-level errors
   into the choice between the image, a build already here, and one it clones
   and builds, and records the answer in whichever settings file will be read
   back. `emulator` itself stays out of this - it starts what it is handed.
+- `debug` finds GDB and connects it to the emulator, which waits for it with
+  `-debugger gdbstub`; `build` makes the program with `DEBUG=1` first.
 - `config` validates `rosco.toml` and rejects unknown keys so typos do not fail
   silently. The board is resolved first, and what it implies - toolchain image,
   emulated machine - is layered underneath both settings files, so a project or

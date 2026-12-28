@@ -42,6 +42,7 @@ pub(super) fn start(options: &EmulatorOptions, program: &Path) -> Result<Emulato
         rom_path: rom_path.as_deref().map(absolute_arg),
         directories: scratch.path().into(),
         console: format!("127.0.0.1:{}", listeners.console.port),
+        debugger_host: "127.0.0.1",
         script: script.map(PathBuf::into_os_string),
     };
 
@@ -50,7 +51,7 @@ pub(super) fn start(options: &EmulatorOptions, program: &Path) -> Result<Emulato
     // dummy driver.
     command.env("SDL_VIDEODRIVER", "dummy");
     command.args(arguments(options, &layout));
-    quiet(&mut command);
+    quiet(&mut command, options);
 
     let child = command.spawn().with_context(|| {
         format!(
@@ -64,12 +65,7 @@ pub(super) fn start(options: &EmulatorOptions, program: &Path) -> Result<Emulato
         container: None,
         _scratch: Some(scratch),
     };
-    EmulatorSession::attach(
-        process,
-        &listeners,
-        CONNECT_TIMEOUT,
-        options.firmware.is_some(),
-    )
+    EmulatorSession::attach(process, listeners, CONNECT_TIMEOUT, options)
 }
 
 /// A directory named after the machine, with the firmware in it.
