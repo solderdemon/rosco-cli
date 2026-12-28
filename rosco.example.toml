@@ -48,8 +48,9 @@
 # working_directory = "."
 
 [build.docker]
-# Defaults to the image for this project's board:
-#   rosco_m68k   solderdemon/rosco_m68k:latest
+# Defaults to the image for this project:
+#   rosco_m68k   solderdemon/m68k-sdk:latest for C programs with libc = "newlib",
+#                solderdemon/rosco_m68k:latest for everything that needs vasm
 #   rosco_6502   solderdemon/rosco_6502:latest
 # image = "solderdemon/rosco_m68k:latest"
 # On ARM hosts, uncomment this to run the published amd64 image through emulation.

@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::toolchain::Needs;
+
 pub use layers::{Layer, Layers, Origin, flatten, lookup};
 pub use paths::{CONFIG_HOME_ENV, DATA_HOME_ENV, GLOBAL_CONFIG_FILE, data_dir, global_config_path};
 
@@ -105,6 +107,9 @@ pub enum Board {
     #[value(name = "rosco_6502")]
     Rosco6502,
 }
+
+/// The solderdemon_m68k SDK: C and C++ with newlib, without vasm.
+pub const M68K_SDK_IMAGE: &str = "solderdemon/m68k-sdk:latest";
 
 impl Board {
     pub fn docker_image(self) -> &'static str {
@@ -376,6 +381,15 @@ pub const OPTIONAL_SETTINGS: &[&str] = &[
 impl Config {
     pub fn load(project_root: &Path) -> Result<Self> {
         Layers::load(project_root)?.config()
+    }
+
+    /// The toolchain image of a project that does not name one.
+    pub fn default_docker_image(&self, project_root: &Path) -> &'static str {
+        if Needs::of_project(project_root, self).sdk_is_enough() {
+            M68K_SDK_IMAGE
+        } else {
+            self.project.board.docker_image()
+        }
     }
 
     pub fn build_directory(&self, project_root: &Path) -> PathBuf {

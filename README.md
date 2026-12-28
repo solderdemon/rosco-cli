@@ -232,7 +232,7 @@ into the board over the UART.
 | | rosco_m68k | rosco_6502 |
 | --- | --- | --- |
 | Toolchain | `m68k-elf-rosco-gcc`, and vasm for assembly, firmware and the bundled libraries | the cc65 tools: `ca65`, `ld65`, `cl65` |
-| Toolchain image | `solderdemon/rosco_m68k:latest` | `solderdemon/rosco_6502:latest` |
+| Toolchain image | `solderdemon/m68k-sdk:latest` for C, `solderdemon/rosco_m68k:latest` for what needs vasm | `solderdemon/rosco_6502:latest` |
 | Installed with | `brew tap rosco-m68k/toolchain` | `apt install cc65`, `brew install cc65` |
 | Upload | Kermit, to the firmware's loader | Intel hex, through the EWozMon monitor |
 | Emulated machine | `rosco_m68k_010` | `rosco_6502` |
@@ -265,12 +265,22 @@ registers do not move.
 
 ## Where the compilers come from
 
-By default the build runs in the board's toolchain image, so nothing has to be
-installed on this computer:
+By default the build runs in a toolchain image, so nothing has to be installed on
+this computer:
 
 ```sh
 rosco build                 # in Docker
 ```
+
+[C programs](#c-on-the-rosco_m68k) for the rosco_m68k build in the
+solderdemon_m68k SDK's image. The SDK has no vasm, so assembly projects,
+firmware, the bundled libraries and C programs with `.asm` files of their own
+build in the older `solderdemon/rosco_m68k` image. `build.docker.image` in
+`rosco.toml` overrides the choice.
+
+C projects made with `--libc newlib` in version 0.6.0 or earlier were built in
+the older image. Run `rosco build --clean` in them once: object files from the
+two compilers link together, but the program crashes.
 
 The cc65 tools that build rosco_6502 projects are a single package on every
 desktop system, and a build that does not start a container is quicker. Either
@@ -446,9 +456,10 @@ image = "solderdemon/rosco_6502:latest"
 On ARM hosts, set `build.docker.platform = "linux/amd64"` when using the
 published image. Docker will use emulation if necessary.
 
-To use an image built from your local `rosco_m68k_docker` or
-`rosco_6502_docker` fork, build it with its `make image` target and set
-`image = "rosco-6502-toolchain:local"`.
+To try a local change to the SDK, run `make image` in its checkout: that makes
+the image C projects build in. To use an image built from your local
+`rosco_m68k_docker` or `rosco_6502_docker` fork, build it with its `make image`
+target and set `image = "rosco-6502-toolchain:local"`.
 
 ## Commands
 

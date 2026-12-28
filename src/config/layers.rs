@@ -72,9 +72,16 @@ impl Layers {
         // The board's defaults go underneath both files.
         let mut merged = board_defaults(board_in(&files));
         merge_tables(&mut merged, files);
-        toml::Value::Table(merged)
+        let mut config: Config = toml::Value::Table(merged)
             .try_into()
-            .context("could not combine the settings files")
+            .context("could not combine the settings files")?;
+        if self.origin("build.docker.image") == Origin::Default {
+            let root = self.project_path.as_deref().and_then(Path::parent);
+            config.build.docker.image = config
+                .default_docker_image(root.unwrap_or(Path::new(".")))
+                .into();
+        }
+        Ok(config)
     }
 
     pub fn origin(&self, key: &str) -> Origin {
@@ -95,16 +102,6 @@ impl Layers {
 
 fn board_defaults(board: Board) -> toml::Table {
     let mut table = toml::Table::new();
-    table.insert(
-        "build".into(),
-        toml::Value::Table(toml::Table::from_iter([(
-            "docker".to_string(),
-            toml::Value::Table(toml::Table::from_iter([(
-                "image".to_string(),
-                toml::Value::from(board.docker_image()),
-            )])),
-        )])),
-    );
     table.insert(
         "emulator".into(),
         toml::Value::Table(toml::Table::from_iter([(
@@ -211,6 +208,41 @@ mod tests {
         assert_eq!(config.emulator.machine, "rosco_6502");
         // They came with the board rather than from a file, and say so.
         assert_eq!(layers.origin("build.docker.image"), Origin::Default);
+    }
+
+    #[test]
+    fn only_what_the_sdk_can_build_gets_the_sdk_image() {
+        const SDK: &str = "solderdemon/m68k-sdk:latest";
+        const OLD: &str = "solderdemon/rosco_m68k:latest";
+        const NEWLIB: &str = "[project]\nlibc = \"newlib\"\n";
+        for (settings, source, image) in [
+            (NEWLIB, "main.c", SDK),
+            (NEWLIB, "fast.asm", OLD),
+            ("[project]\nlibc = \"bundled\"\n", "kmain.c", OLD),
+            ("", "kmain.c", OLD),
+            (
+                "[project]\nlibc = \"newlib\"\ntype = \"firmware\"\n",
+                "main.c",
+                OLD,
+            ),
+            (
+                "[project]\nlibc = \"newlib\"\n[build.docker]\nimage = \"mine\"\n",
+                "main.c",
+                "mine",
+            ),
+        ] {
+            let project = tempfile::tempdir().unwrap();
+            write(&project.path().join(CONFIG_FILE), settings);
+            write(&project.path().join(source), "");
+
+            let layers = Layers::load_from(None, Some(project.path())).unwrap();
+
+            assert_eq!(
+                layers.config().unwrap().build.docker.image,
+                image,
+                "{settings}{source}"
+            );
+        }
     }
 
     #[test]

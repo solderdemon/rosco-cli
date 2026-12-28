@@ -87,8 +87,9 @@ src/main.rs + cli.rs        parse command and render top-level errors
   silently. The board is resolved first, and what it implies - toolchain image,
   emulated machine - is layered underneath both settings files, so a project or
   a user can still override it and `config list` can still say where each value
-  came from. `config/layers` does the folding and `config/paths` knows where
-  the per-user files are.
+  came from. The image also depends on whether the project needs vasm.
+  `config/layers` does the folding and `config/paths` knows where the per-user
+  files are.
 - `docker` owns the questions the toolchain and the emulator both have for
   Docker: whether it answers, whether an image is here, how a path is mounted.
 

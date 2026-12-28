@@ -86,6 +86,10 @@ impl Needs {
         )
     }
 
+    pub fn sdk_is_enough(self) -> bool {
+        self.newlib && !self.vasm
+    }
+
     /// The newlib template has no assembly in it.
     pub fn of_plan(plan: &ProjectPlan) -> Self {
         let offered = init::offers_libc(plan.board, plan.kind, plan.language);
